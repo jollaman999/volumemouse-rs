@@ -1,0 +1,108 @@
+//! Turning wheel deltas into volume steps. Pure arithmetic, tested on any OS.
+
+/// One notch of a standard mouse wheel (WHEEL_DELTA).
+pub const NOTCH: i32 = 120;
+
+/// Adds up wheel deltas until they make whole notches. High-resolution
+/// wheels send deltas smaller than [`NOTCH`]; they count once they add up.
+#[derive(Default, Debug)]
+pub struct Accum {
+    rest: i32,
+}
+
+impl Accum {
+    /// Adds `delta` and returns the whole notches it completes, positive
+    /// for up. Turning the other way drops what was left of the old way.
+    pub fn feed(&mut self, delta: i32) -> i32 {
+        if delta == 0 {
+            return 0;
+        }
+        if self.rest != 0 && (self.rest > 0) != (delta > 0) {
+            self.rest = 0;
+        }
+        self.rest += delta;
+        let notches = self.rest / NOTCH;
+        self.rest -= notches * NOTCH;
+        notches
+    }
+
+    /// Forgets a partial notch, as when the wheel turned off the taskbar.
+    pub fn reset(&mut self) {
+        self.rest = 0;
+    }
+}
+
+/// The level after `notches` steps of `step` percent from `level` (0.0 to
+/// 1.0). Works in whole percents, so repeated steps do not drift.
+pub fn next_level(level: f32, notches: i32, step: u32) -> f32 {
+    let now = (level.clamp(0.0, 1.0) * 100.0).round() as i64;
+    let to = (now + i64::from(notches) * i64::from(step)).clamp(0, 100);
+    to as f32 / 100.0
+}
+
+/// A level as the whole percent shown to the user.
+pub fn percent(level: f32) -> u32 {
+    (level.clamp(0.0, 1.0) * 100.0).round() as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_notches() {
+        let mut a = Accum::default();
+        assert_eq!(a.feed(120), 1);
+        assert_eq!(a.feed(-240), -2);
+        assert_eq!(a.feed(360), 3);
+    }
+
+    #[test]
+    fn partial_deltas_add_up() {
+        let mut a = Accum::default();
+        assert_eq!(a.feed(40), 0);
+        assert_eq!(a.feed(40), 0);
+        assert_eq!(a.feed(40), 1);
+        assert_eq!(a.feed(100), 0);
+        assert_eq!(a.feed(100), 1);
+    }
+
+    #[test]
+    fn reversing_drops_the_rest() {
+        let mut a = Accum::default();
+        assert_eq!(a.feed(100), 0);
+        assert_eq!(a.feed(-60), 0);
+        assert_eq!(a.feed(-60), -1);
+    }
+
+    #[test]
+    fn reset_drops_the_rest() {
+        let mut a = Accum::default();
+        a.feed(100);
+        a.reset();
+        assert_eq!(a.feed(100), 0);
+    }
+
+    #[test]
+    fn levels() {
+        assert_eq!(next_level(0.50, 1, 2), 0.52);
+        assert_eq!(next_level(0.50, -3, 2), 0.44);
+        assert_eq!(next_level(0.99, 1, 2), 1.0);
+        assert_eq!(next_level(0.01, -1, 2), 0.0);
+        // A level set elsewhere between percents rounds first.
+        assert_eq!(next_level(0.4249, 1, 5), 0.47);
+    }
+
+    #[test]
+    fn no_drift() {
+        let mut l = 0.0;
+        for _ in 0..50 {
+            l = next_level(l, 1, 2);
+        }
+        assert_eq!(percent(l), 100);
+        for _ in 0..25 {
+            l = next_level(l, -1, 2);
+        }
+        assert_eq!(percent(l), 50);
+    }
+}
