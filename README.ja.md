@@ -9,7 +9,7 @@
 
 ## 小さくて軽い
 
-- 約 320 KB の `volumemouse.exe` 一つだけです。インストールも、別途ランタイムも不要です。
+- 約 320 KB の `volumemouse-rs.exe` 一つだけです。インストールも、別途ランタイムも不要です。
   Windows に標準で入っている DLL だけを使います。
 - ポーリングしません。何も起きていないときはタイマーも動きません。マウス入力とメニューを待つだけで、
   ほかのプログラムの入力経路には何も割り込ませません。
@@ -22,8 +22,8 @@
 移動、クリック、`SendInput` の呼び出しの一つ一つがその分遅くなります。リモート操作や KVM
 ソフトウェアのように、カーソルを頻繁に動かしたり入力を頻繁に送ったりするプログラムは目に見えて遅くなります。
 
-volumemouse は代わりに Raw Input(`RIDEV_INPUTSINK` を指定した `RegisterRawInputDevices`)で
-マウスを読み取ります。Windows はイベントのコピーを volumemouse に送るだけで、待ちません。
+volumemouse-rs は代わりに Raw Input(`RIDEV_INPUTSINK` を指定した `RegisterRawInputDevices`)で
+マウスを読み取ります。Windows はイベントのコピーを volumemouse-rs に送るだけで、待ちません。
 ホイールのイベントが来ると、カーソルの下のウィンドウ(`WindowFromPoint`)を調べ、それがタスクバー
 (`Shell_TrayWnd` または `Shell_SecondaryTrayWnd`)であれば、Core Audio(`IAudioEndpointVolume`)
 で既定の出力デバイスのマスター音量を変更します。
@@ -32,7 +32,7 @@ volumemouse は代わりに Raw Input(`RIDEV_INPUTSINK` を指定した `Registe
 
 ## 使い方
 
-`volumemouse.exe` を実行すると、通知領域にスピーカーのアイコンが表示されます。アイコンをクリックするとメニューが開きます。
+`volumemouse-rs.exe` を実行すると、通知領域にスピーカーのアイコンが表示されます。アイコンをクリックするとメニューが開きます。
 
 - **バージョン**: バージョンを表示します。クリックするとこのページを開きます
 - **音量のステップ**: ホイール 1 目盛りあたり 1、2(既定)、5、10 パーセント
@@ -58,7 +58,7 @@ volumemouse は代わりに Raw Input(`RIDEV_INPUTSINK` を指定した `Registe
 Windows 版は、Linux 上で Rust と mingw-w64 ツールチェーンの入ったコンテナでクロスビルドします。
 
 ```sh
-make windows   # dist/volumemouse.exe
+make windows   # dist/volumemouse-rs.exe
 make test      # ユニットテスト
 make lock      # Cargo.lock を更新
 ```

@@ -9,7 +9,7 @@
 
 ## 작고 가볍습니다
 
-- 약 320 KB 짜리 `volumemouse.exe` 하나입니다. 설치할 것도, 따로 깔 런타임도 없습니다.
+- 약 320 KB 짜리 `volumemouse-rs.exe` 하나입니다. 설치할 것도, 따로 깔 런타임도 없습니다.
   Windows 에 기본으로 들어 있는 DLL 만 씁니다.
 - 폴링하지 않습니다. 아무 일이 없을 때는 타이머도 돌지 않습니다. 마우스 입력과 메뉴를 기다릴
   뿐이고, 다른 프로그램의 입력 경로에는 아무것도 끼워 넣지 않습니다.
@@ -22,8 +22,8 @@
 호출 하나하나가 그만큼 느려집니다. 원격 제어나 KVM 소프트웨어처럼 커서를 자주 옮기거나 입력을
 자주 넣는 프로그램은 눈에 띄게 느려집니다.
 
-volumemouse 는 대신 Raw Input(`RIDEV_INPUTSINK` 를 준 `RegisterRawInputDevices`)으로
-마우스를 읽습니다. Windows 는 이벤트의 사본을 volumemouse 에 보내 두기만 하고 기다리지 않습니다.
+volumemouse-rs 는 대신 Raw Input(`RIDEV_INPUTSINK` 를 준 `RegisterRawInputDevices`)으로
+마우스를 읽습니다. Windows 는 이벤트의 사본을 volumemouse-rs 에 보내 두기만 하고 기다리지 않습니다.
 휠 이벤트가 오면 커서 아래 창(`WindowFromPoint`)을 보고, 그것이 작업표시줄(`Shell_TrayWnd`
 또는 `Shell_SecondaryTrayWnd`)이면 Core Audio(`IAudioEndpointVolume`)로 기본 출력 장치의
 마스터 볼륨을 바꿉니다.
@@ -32,7 +32,7 @@ volumemouse 는 대신 Raw Input(`RIDEV_INPUTSINK` 를 준 `RegisterRawInputDevi
 
 ## 쓰는 법
 
-`volumemouse.exe` 를 실행하면 알림 영역에 스피커 아이콘이 생깁니다. 아이콘을 누르면 메뉴가 나옵니다.
+`volumemouse-rs.exe` 를 실행하면 알림 영역에 스피커 아이콘이 생깁니다. 아이콘을 누르면 메뉴가 나옵니다.
 
 - **버전**: 버전을 보여 줍니다. 누르면 이 페이지를 엽니다
 - **볼륨 단계**: 휠 한 칸에 1, 2(기본), 5, 10 퍼센트
@@ -59,7 +59,7 @@ Windows 에서도) 중 하나로 나오고, 그 밖의 언어에서는 영어로
 Windows 프로그램은 Linux 에서 Rust 와 mingw-w64 툴체인이 든 컨테이너로 교차 빌드합니다.
 
 ```sh
-make windows   # dist/volumemouse.exe
+make windows   # dist/volumemouse-rs.exe
 make test      # 단위 테스트
 make lock      # Cargo.lock 갱신
 ```

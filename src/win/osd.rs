@@ -67,13 +67,13 @@ impl Osd {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 hInstance: instance,
-                lpszClassName: w!("volumemouse-osd"),
+                lpszClassName: w!("volumemouse-rs-osd"),
                 ..Default::default()
             };
             RegisterClassW(&class);
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-                w!("volumemouse-osd"),
+                w!("volumemouse-rs-osd"),
                 w!(""),
                 WS_POPUP,
                 0,

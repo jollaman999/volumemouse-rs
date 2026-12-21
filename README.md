@@ -9,7 +9,7 @@ system volume goes up or down. The wheel anywhere else is left alone.
 
 ## Small and light
 
-- One `volumemouse.exe` of about 320 KB. Nothing to install and no runtime:
+- One `volumemouse-rs.exe` of about 320 KB. Nothing to install and no runtime:
   it uses only DLLs that come with Windows.
 - No polling: no timer runs while nothing happens. It waits for mouse input
   and its menu, and puts nothing in the input path of other programs.
@@ -23,9 +23,9 @@ for it, so each move, click and `SendInput` call pays for it. Programs that
 move the cursor or inject input often, such as remote control and KVM
 software, slow down noticeably.
 
-volumemouse reads the mouse through Raw Input instead
+volumemouse-rs reads the mouse through Raw Input instead
 (`RegisterRawInputDevices` with `RIDEV_INPUTSINK`). Windows posts a copy of
-each event to volumemouse and does not wait for it. On a wheel event it
+each event to volumemouse-rs and does not wait for it. On a wheel event it
 checks the window under the cursor (`WindowFromPoint`); when that is the
 taskbar (`Shell_TrayWnd` or `Shell_SecondaryTrayWnd`) it changes the default
 output device's master volume through Core Audio (`IAudioEndpointVolume`).
@@ -35,7 +35,7 @@ process.
 
 ## Use
 
-Run `volumemouse.exe`. A speaker icon appears in the notification area; click
+Run `volumemouse-rs.exe`. A speaker icon appears in the notification area; click
 it for the menu:
 
 - **Version**: the version; click it to open this page
@@ -65,7 +65,7 @@ The Windows program is cross-built on Linux in a container that has Rust
 and the mingw-w64 toolchain:
 
 ```sh
-make windows   # dist/volumemouse.exe
+make windows   # dist/volumemouse-rs.exe
 make test      # unit tests
 make lock      # update Cargo.lock
 ```

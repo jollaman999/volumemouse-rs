@@ -68,8 +68,8 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 pub fn run() {
     if let Err(e) = start() {
-        let text = HSTRING::from(format!("volumemouse: {e}"));
-        unsafe { MessageBoxW(None, &text, w!("volumemouse"), MB_OK | MB_ICONERROR) };
+        let text = HSTRING::from(format!("volumemouse-rs: {e}"));
+        unsafe { MessageBoxW(None, &text, w!("volumemouse-rs"), MB_OK | MB_ICONERROR) };
         return;
     }
     let mut msg = MSG::default();
@@ -95,7 +95,7 @@ fn start() -> Result<()> {
         let class = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance,
-            lpszClassName: w!("volumemouse"),
+            lpszClassName: w!("volumemouse-rs"),
             ..Default::default()
         };
         RegisterClassW(&class);
@@ -103,8 +103,8 @@ fn start() -> Result<()> {
         // broadcasts such as TaskbarCreated and WM_SETTINGCHANGE.
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW,
-            w!("volumemouse"),
-            w!("volumemouse"),
+            w!("volumemouse-rs"),
+            w!("volumemouse-rs"),
             WS_POPUP,
             0,
             0,

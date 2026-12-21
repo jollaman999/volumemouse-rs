@@ -1,4 +1,4 @@
-//! Builds the Windows resources into volumemouse.exe: the speaker icon
+//! Builds the Windows resources into volumemouse-rs.exe: the speaker icon
 //! (drawn by src/icon.rs), the manifest (Per-Monitor V2 DPI awareness, so
 //! cursor and window positions are in physical pixels) and the version
 //! information. Fails the build when windres fails, so an exe never ships
@@ -24,10 +24,10 @@ fn main() {
     }
     let out = std::env::var("OUT_DIR").expect("set by cargo");
     let out = Path::new(&out);
-    let ico = out.join("volumemouse.ico");
-    let manifest = out.join("volumemouse.manifest");
-    let rc = out.join("volumemouse.rc");
-    let obj = out.join("volumemouse-res.o");
+    let ico = out.join("volumemouse-rs.ico");
+    let manifest = out.join("volumemouse-rs.manifest");
+    let rc = out.join("volumemouse-rs.rc");
+    let obj = out.join("volumemouse-rs-res.o");
     std::fs::write(&ico, icon::ico(&ICON_SIZES, ICON_RGB)).expect("write the icon");
     std::fs::write(&manifest, manifest_xml()).expect("write the manifest");
     let script = format!(
@@ -54,7 +54,7 @@ fn manifest_xml() -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="volumemouse" version="{v}"/>
+  <assemblyIdentity type="win32" name="volumemouse-rs" version="{v}"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
@@ -98,9 +98,9 @@ fn version_info() -> String {
     let strings = [
         ("FileDescription", description),
         ("FileVersion", version.clone()),
-        ("InternalName", "volumemouse".to_string()),
-        ("OriginalFilename", "volumemouse.exe".to_string()),
-        ("ProductName", "volumemouse".to_string()),
+        ("InternalName", "volumemouse-rs".to_string()),
+        ("OriginalFilename", "volumemouse-rs.exe".to_string()),
+        ("ProductName", "volumemouse-rs".to_string()),
         ("ProductVersion", version),
     ];
     let mut values = String::new();

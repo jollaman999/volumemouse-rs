@@ -1,5 +1,5 @@
 [package]
-name = "volumemouse"
+name = "volumemouse-rs"
 version = "0.0.0"
 edition = "2024"
 description = "Control the volume with the mouse wheel over the Windows taskbar, without a global mouse hook"

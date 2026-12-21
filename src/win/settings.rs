@@ -12,7 +12,7 @@ use windows::core::{PCWSTR, w};
 
 const KEY: PCWSTR = w!("Software\\volumemouse-rs");
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE: PCWSTR = w!("volumemouse");
+const RUN_VALUE: PCWSTR = w!("volumemouse-rs");
 
 /// The steps the menu offers, in percent.
 pub const STEPS: [u32; 4] = [1, 2, 5, 10];

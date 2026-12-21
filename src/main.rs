@@ -14,5 +14,5 @@ fn main() {
     #[cfg(windows)]
     win::run();
     #[cfg(not(windows))]
-    eprintln!("volumemouse runs on Windows only");
+    eprintln!("volumemouse-rs runs on Windows only");
 }

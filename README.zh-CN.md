@@ -8,7 +8,7 @@
 
 ## 小巧轻量
 
-- 只有一个约 320 KB 的 `volumemouse.exe`。无需安装，也无需额外的运行库：
+- 只有一个约 320 KB 的 `volumemouse-rs.exe`。无需安装，也无需额外的运行库：
   它只使用 Windows 自带的 DLL。
 - 不轮询：没有任何事情发生时，连计时器都不运行。它只等待鼠标输入和菜单操作，
   不在其他程序的输入路径中插入任何东西。
@@ -20,8 +20,8 @@
 调用该钩子并等待它完成，因此每次光标移动、点击和 `SendInput` 调用都会因此变慢。远程控制和 KVM
 软件这类频繁移动光标或注入输入的程序会明显变慢。
 
-volumemouse 改用 Raw Input（带 `RIDEV_INPUTSINK` 的 `RegisterRawInputDevices`）读取鼠标。
-Windows 只是把事件的副本发给 volumemouse，并不等待它。收到滚轮事件时，它会查看光标下的窗口
+volumemouse-rs 改用 Raw Input（带 `RIDEV_INPUTSINK` 的 `RegisterRawInputDevices`）读取鼠标。
+Windows 只是把事件的副本发给 volumemouse-rs，并不等待它。收到滚轮事件时，它会查看光标下的窗口
 （`WindowFromPoint`）；如果是任务栏（`Shell_TrayWnd` 或 `Shell_SecondaryTrayWnd`），就通过
 Core Audio（`IAudioEndpointVolume`）调节默认输出设备的主音量。
 
@@ -29,7 +29,7 @@ Core Audio（`IAudioEndpointVolume`）调节默认输出设备的主音量。
 
 ## 使用方法
 
-运行 `volumemouse.exe`，通知区域会出现一个扬声器图标。点击图标打开菜单：
+运行 `volumemouse-rs.exe`，通知区域会出现一个扬声器图标。点击图标打开菜单：
 
 - **版本**：显示版本号，点击后打开本页面
 - **音量步长**：滚轮每格 1、2（默认）、5 或 10 个百分点
@@ -51,7 +51,7 @@ Windows 显示语言，为英语、韩语、日语或简体中文（繁体中文
 Windows 程序在 Linux 上通过装有 Rust 和 mingw-w64 工具链的容器交叉编译：
 
 ```sh
-make windows   # dist/volumemouse.exe
+make windows   # dist/volumemouse-rs.exe
 make test      # 单元测试
 make lock      # 更新 Cargo.lock
 ```

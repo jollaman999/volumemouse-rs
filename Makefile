@@ -1,5 +1,5 @@
 # Builds in a container that has Rust and the mingw toolchain, the sources
-# mounted read-only. Output: dist/volumemouse.exe
+# mounted read-only. Output: dist/volumemouse-rs.exe
 IMAGE ?= floe-release:b70689a06cb5
 OUT := target/docker
 DIST := dist
@@ -14,7 +14,7 @@ IN_DOCKER = docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp \
 windows:
 	mkdir -p $(OUT) $(DIST)
 	$(IN_DOCKER) cargo build --release --target x86_64-pc-windows-gnu
-	cp $(OUT)/x86_64-pc-windows-gnu/release/volumemouse.exe $(DIST)/volumemouse.exe
+	cp $(OUT)/x86_64-pc-windows-gnu/release/volumemouse-rs.exe $(DIST)/volumemouse-rs.exe
 
 test:
 	mkdir -p $(OUT)
