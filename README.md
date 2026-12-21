@@ -61,3 +61,7 @@ make lock      # update Cargo.lock
 `IMAGE` names the container image (`make windows IMAGE=...`). The build
 runs `x86_64-w64-mingw32-windres` (or `WINDRES`) for the icon, the manifest
 and the version information.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
