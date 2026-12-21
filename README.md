@@ -63,6 +63,15 @@ Traditional Chinese Windows); any other language gets English.
   Windows delivers no mouse input to a program that is not elevated, so
   nothing happens until another window is in front.
 
+## Antivirus
+
+Microsoft Defender and other antivirus programs may report
+`volumemouse-rs.exe` as a trojan and remove it. That is a false positive: the
+program installs no hook, injects nothing and runs no script, its source is
+here, and each release lists the SHA-256 of its files in `SHA256SUMS`. To keep
+it, open Windows Security > Virus & threat protection > Protection history,
+pick the entry and choose Actions > Allow on device, or build it yourself.
+
 ## Build
 
 The Windows program is cross-built on Linux in a container that has Rust
