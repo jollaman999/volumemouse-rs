@@ -1,6 +1,6 @@
 [package]
 name = "volumemouse-rs"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 description = "Control the volume with the mouse wheel over the Windows taskbar, without a global mouse hook"
 license = "Apache-2.0"
