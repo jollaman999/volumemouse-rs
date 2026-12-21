@@ -7,6 +7,14 @@
 Turn the wheel with the cursor over the taskbar (on any monitor) and the
 system volume goes up or down. The wheel anywhere else is left alone.
 
+## Small and light
+
+- One `volumemouse.exe` of about 320 KB. Nothing to install and no runtime:
+  it uses only DLLs that come with Windows.
+- No polling: no timer runs while nothing happens. It waits for mouse input
+  and its menu, and puts nothing in the input path of other programs.
+- It creates no files: the settings are values in the registry.
+
 ## Why no hook
 
 Tools that do this often install a low-level mouse hook (`WH_MOUSE_LL`).
