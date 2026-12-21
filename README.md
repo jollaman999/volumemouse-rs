@@ -1,0 +1,63 @@
+# volumemouse-rs
+
+Control the volume with the mouse wheel over the Windows taskbar, without a
+global mouse hook.
+
+Turn the wheel with the cursor over the taskbar (on any monitor) and the
+system volume goes up or down. The wheel anywhere else is left alone.
+
+## Why no hook
+
+Tools that do this usually install a low-level mouse hook (`WH_MOUSE_LL`).
+Windows then calls the hook for every mouse event of every program and waits
+for it, so each move, click and `SendInput` call pays for it. Programs that
+move the cursor or inject input often, such as remote control and KVM
+software, slow down noticeably.
+
+volumemouse reads the mouse through Raw Input instead
+(`RegisterRawInputDevices` with `RIDEV_INPUTSINK`). Windows posts a copy of
+each event to volumemouse and does not wait for it. On a wheel event it
+checks the window under the cursor (`WindowFromPoint`); when that is the
+taskbar (`Shell_TrayWnd` or `Shell_SecondaryTrayWnd`) it changes the default
+output device's master volume through Core Audio (`IAudioEndpointVolume`).
+
+It installs no hook, injects no DLL, runs no script and changes no other
+process.
+
+## Use
+
+Run `volumemouse.exe`. A speaker icon appears in the notification area; click
+it for the menu:
+
+- **Volume step**: 1, 2 (default), 5 or 10 percent per wheel notch
+- **Show the volume**: a small bar near the cursor for a moment after a change
+- **Start at sign-in**: adds or removes the program under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+- **Exit**
+
+Turning the wheel up unmutes, as the volume keys do. Settings are kept in
+`HKCU\Software\volumemouse-rs`. The menu is in Korean on a Korean Windows and
+in English elsewhere.
+
+## Limits
+
+- Raw Input cannot swallow the wheel, so the taskbar still gets it too. Where
+  the taskbar itself reacts to the wheel, both happen.
+- While a window of an elevated program (such as Task Manager) is in front,
+  Windows delivers no mouse input to a program that is not elevated, so
+  nothing happens until another window is in front.
+
+## Build
+
+The Windows program is cross-built on Linux in a container that has Rust
+and the mingw-w64 toolchain:
+
+```sh
+make windows   # dist/volumemouse.exe
+make test      # unit tests of the wheel arithmetic and the icon
+make lock      # update Cargo.lock
+```
+
+`IMAGE` names the container image (`make windows IMAGE=...`). The build
+runs `x86_64-w64-mingw32-windres` (or `WINDRES`) for the icon, the manifest
+and the version information.

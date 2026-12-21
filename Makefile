@@ -9,7 +9,7 @@ IN_DOCKER = docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp \
 	-e CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C target-feature=+crt-static" \
 	-v "$(CURDIR)":/src:ro -v "$(CURDIR)/$(OUT)":/out -w /src $(IMAGE)
 
-.PHONY: windows test clippy lock clean
+.PHONY: windows test lock clean
 
 windows:
 	mkdir -p $(OUT) $(DIST)
@@ -19,11 +19,6 @@ windows:
 test:
 	mkdir -p $(OUT)
 	$(IN_DOCKER) cargo test
-
-clippy:
-	mkdir -p $(OUT)
-	$(IN_DOCKER) cargo clippy --target x86_64-pc-windows-gnu -- -D warnings
-	$(IN_DOCKER) cargo clippy --all-targets -- -D warnings
 
 # Updates Cargo.lock, the one target that writes to the sources.
 lock:

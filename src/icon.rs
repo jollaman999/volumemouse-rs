@@ -76,6 +76,8 @@ pub fn icon_image(size: u32, rgba: &[u8]) -> Vec<u8> {
 }
 
 /// An .ico file holding the speaker at each of `sizes` (each 1 to 256).
+/// Used by build.rs for the file icon.
+#[allow(dead_code)]
 pub fn ico(sizes: &[u32], rgb: [u8; 3]) -> Vec<u8> {
     let images: Vec<Vec<u8>> = sizes
         .iter()

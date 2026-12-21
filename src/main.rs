@@ -6,7 +6,12 @@
 
 mod icon;
 mod wheel;
+#[cfg(windows)]
+mod win;
 
 fn main() {
+    #[cfg(windows)]
+    win::run();
+    #[cfg(not(windows))]
     eprintln!("volumemouse runs on Windows only");
 }

@@ -1,0 +1,165 @@
+//! The notification-area icon and its menu.
+
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
+    GetCursorPos, GetSystemMetrics, HICON, HMENU, LR_DEFAULTCOLOR, MF_CHECKED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, MENU_ITEM_FLAGS, PostMessageW, SM_CXSMICON, SetForegroundWindow,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+};
+use windows::core::{HSTRING, PCWSTR};
+
+use super::{settings, text};
+use crate::icon;
+
+/// What a menu choice asks for.
+pub enum Choice {
+    Step(u32),
+    ToggleOsd,
+    ToggleStart,
+    Exit,
+}
+
+const ID_STEP: u32 = 100;
+const ID_OSD: u32 = 200;
+const ID_START: u32 = 201;
+const ID_EXIT: u32 = 299;
+
+pub struct Tray {
+    hwnd: HWND,
+    message: u32,
+    icon: HICON,
+}
+
+impl Tray {
+    /// Not shown until [`Tray::add`]. `message` comes back to `hwnd` on a
+    /// click.
+    pub fn new(hwnd: HWND, message: u32) -> Self {
+        Self {
+            hwnd,
+            message,
+            icon: make_icon(),
+        }
+    }
+
+    fn data(&self) -> NOTIFYICONDATAW {
+        let mut d = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: self.message,
+            hIcon: self.icon,
+            ..Default::default()
+        };
+        for (dst, src) in d.szTip.iter_mut().zip(text::get().tip.encode_utf16()).take(127) {
+            *dst = src;
+        }
+        d
+    }
+
+    /// Puts the icon in the notification area: at start and again when
+    /// Explorer restarts. Fails while there is no taskbar yet; the
+    /// TaskbarCreated message then comes once there is.
+    pub fn add(&self) {
+        let d = self.data();
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &d);
+            let _ = Shell_NotifyIconW(NIM_ADD, &d);
+        }
+    }
+
+    /// Redraws the icon for the current theme.
+    pub fn refresh(&mut self) {
+        let old = self.icon;
+        self.icon = make_icon();
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &self.data());
+            if !old.is_invalid() {
+                let _ = DestroyIcon(old);
+            }
+        }
+    }
+
+    pub fn remove(&self) {
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data());
+        }
+    }
+}
+
+/// Shows the menu at the cursor and waits for a choice. Runs a modal loop
+/// that dispatches messages, so callers must hold no borrow of the app.
+pub fn menu(hwnd: HWND, now: settings::Settings, starts: bool) -> Option<Choice> {
+    let t = text::get();
+    let check = |on: bool| if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        let steps = CreatePopupMenu().ok()?;
+        for s in settings::STEPS {
+            let _ = AppendMenuW(
+                steps,
+                MF_STRING | check(s == now.step),
+                (ID_STEP + s) as usize,
+                &HSTRING::from(format!("{s}%")),
+            );
+        }
+        let _ = AppendMenuW(menu, MF_POPUP, steps.0 as usize, &HSTRING::from(t.step));
+        let _ = AppendMenuW(menu, MF_STRING | check(now.osd), ID_OSD as usize, &HSTRING::from(t.osd));
+        let _ = AppendMenuW(menu, MF_STRING | check(starts), ID_START as usize, &HSTRING::from(t.start));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, ID_EXIT as usize, &HSTRING::from(t.exit));
+        let id = track(hwnd, menu);
+        let _ = DestroyMenu(menu);
+        match id {
+            ID_OSD => Some(Choice::ToggleOsd),
+            ID_START => Some(Choice::ToggleStart),
+            ID_EXIT => Some(Choice::Exit),
+            id if id > ID_STEP && settings::STEPS.contains(&(id - ID_STEP)) => {
+                Some(Choice::Step(id - ID_STEP))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The documented way for a notification-area menu: bring the owner to the
+/// front so the menu closes on a click elsewhere, then post a no-op after.
+unsafe fn track(hwnd: HWND, menu: HMENU) -> u32 {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let id = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+            pt.x,
+            pt.y,
+            None,
+            hwnd,
+            None,
+        );
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+        id.0 as u32
+    }
+}
+
+/// The speaker at the small-icon size, white on a dark taskbar and near
+/// black on a light one.
+fn make_icon() -> HICON {
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 256) as u32;
+    let rgb = if settings::light_taskbar() {
+        [0x1f, 0x1f, 0x1f]
+    } else {
+        [0xff, 0xff, 0xff]
+    };
+    let image = icon::icon_image(size, &icon::speaker(size, rgb));
+    unsafe {
+        CreateIconFromResourceEx(&image, true, 0x0003_0000, size as i32, size as i32, LR_DEFAULTCOLOR)
+            .unwrap_or_default()
+    }
+}

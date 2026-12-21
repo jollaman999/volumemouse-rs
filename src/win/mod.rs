@@ -1,0 +1,241 @@
+//! The Windows program: a hidden window that receives the mouse through
+//! Raw Input, the tray icon's clicks and Explorer's restarts.
+//!
+//! Raw Input posts a copy of each mouse event to this window's queue and
+//! does not wait for it, unlike a WH_MOUSE_LL hook, which Windows calls
+//! before every other program sees the event. A wheel turn is therefore
+//! not swallowed: the taskbar also gets it.
+
+mod audio;
+mod osd;
+mod settings;
+mod taskbar;
+mod text;
+mod tray;
+
+use std::cell::RefCell;
+
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Input::{
+    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
+    RIDEV_INPUTSINK, RIM_TYPEMOUSE, RegisterRawInputDevices,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MB_ICONERROR,
+    MB_OK, MSG, MessageBoxW, PostQuitMessage, RI_MOUSE_WHEEL, RegisterClassW,
+    RegisterWindowMessageW, TranslateMessage, WM_APP, WM_DESTROY, WM_INPUT, WM_LBUTTONUP,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+use windows::core::{HSTRING, PCWSTR, Result, w};
+
+use crate::wheel::Accum;
+
+/// The tray icon's callback message.
+const WM_TRAY: u32 = WM_APP + 1;
+
+/// HID usage page and usage of a mouse.
+const USAGE_PAGE_GENERIC: u16 = 0x01;
+const USAGE_MOUSE: u16 = 0x02;
+
+struct App {
+    accum: Accum,
+    audio: Option<audio::Audio>,
+    settings: settings::Settings,
+    tray: tray::Tray,
+    osd: osd::Osd,
+    taskbar_created: u32,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` on the app unless it is already in use further up the stack
+/// (a modal loop dispatching a message), when the message is dropped.
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+pub fn run() {
+    if let Err(e) = start() {
+        let text = HSTRING::from(format!("volumemouse: {e}"));
+        unsafe { MessageBoxW(None, &text, w!("volumemouse"), MB_OK | MB_ICONERROR) };
+        return;
+    }
+    let mut msg = MSG::default();
+    unsafe {
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn start() -> Result<()> {
+    unsafe {
+        // One copy per user session; a second start just leaves. The
+        // handle stays open until the process ends.
+        CreateMutexW(None, false, w!("Local\\volumemouse-rs"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            std::process::exit(0);
+        }
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+
+        let instance = GetModuleHandleW(PCWSTR::null())?.into();
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            hInstance: instance,
+            lpszClassName: w!("volumemouse"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        // A hidden top-level window, not a message-only one: those miss
+        // broadcasts such as TaskbarCreated and WM_SETTINGCHANGE.
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("volumemouse"),
+            w!("volumemouse"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?;
+
+        let device = RAWINPUTDEVICE {
+            usUsagePage: USAGE_PAGE_GENERIC,
+            usUsage: USAGE_MOUSE,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: hwnd,
+        };
+        RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32)?;
+
+        let app = App {
+            accum: Accum::default(),
+            audio: audio::Audio::new().ok(),
+            settings: settings::Settings::load(),
+            tray: tray::Tray::new(hwnd, WM_TRAY),
+            osd: osd::Osd::new(instance)?,
+            taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+        };
+        app.tray.add();
+        APP.with(|a| *a.borrow_mut() = Some(app));
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_INPUT => {
+            if let Some(delta) = unsafe { wheel_delta(lp) } {
+                with_app(|app| app.wheel(delta));
+            }
+            // Lets Windows free the input's data.
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        WM_TRAY => {
+            let event = (lp.0 & 0xffff) as u32;
+            if event == WM_RBUTTONUP || event == WM_LBUTTONUP {
+                show_menu(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
+            // A theme change may turn the taskbar light or dark.
+            with_app(|app| app.tray.refresh());
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        WM_DESTROY => {
+            with_app(|app| app.tray.remove());
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        _ => {
+            if with_app(|app| app.taskbar_created == msg) == Some(true) {
+                with_app(|app| app.tray.add());
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+    }
+}
+
+/// The wheel turn in a WM_INPUT, positive away from the user; None for
+/// any other input.
+unsafe fn wheel_delta(lp: LPARAM) -> Option<i32> {
+    let mut raw = RAWINPUT::default();
+    let mut size = size_of::<RAWINPUT>() as u32;
+    let got = unsafe {
+        GetRawInputData(
+            HRAWINPUT(lp.0 as _),
+            RID_INPUT,
+            Some((&mut raw as *mut RAWINPUT).cast()),
+            &mut size,
+            size_of::<RAWINPUTHEADER>() as u32,
+        )
+    };
+    if got == u32::MAX || got == 0 || raw.header.dwType != RIM_TYPEMOUSE.0 {
+        return None;
+    }
+    let buttons = unsafe { raw.data.mouse.Anonymous.Anonymous };
+    if u32::from(buttons.usButtonFlags) & RI_MOUSE_WHEEL == 0 {
+        return None;
+    }
+    Some(i32::from(buttons.usButtonData as i16))
+}
+
+impl App {
+    fn wheel(&mut self, delta: i32) {
+        let Some((bar, cursor)) = taskbar::under_cursor() else {
+            self.accum.reset();
+            return;
+        };
+        let notches = self.accum.feed(delta);
+        if notches == 0 {
+            return;
+        }
+        if self.audio.is_none() {
+            self.audio = audio::Audio::new().ok();
+        }
+        let Some(audio) = &self.audio else {
+            return;
+        };
+        if let Ok(level) = audio.step(notches, self.settings.step)
+            && self.settings.osd
+        {
+            self.osd.show(bar, cursor, level.percent, level.muted);
+        }
+    }
+}
+
+fn show_menu(hwnd: HWND) {
+    let Some(now) = with_app(|app| app.settings) else {
+        return;
+    };
+    // No borrow held here: the menu's modal loop dispatches WM_INPUT.
+    let Some(choice) = tray::menu(hwnd, now, settings::starts_at_sign_in()) else {
+        return;
+    };
+    match choice {
+        tray::Choice::Step(step) => update(|s| s.step = step),
+        tray::Choice::ToggleOsd => update(|s| s.osd = !s.osd),
+        tray::Choice::ToggleStart => settings::set_start_at_sign_in(!settings::starts_at_sign_in()),
+        tray::Choice::Exit => unsafe {
+            let _ = DestroyWindow(hwnd);
+        },
+    }
+}
+
+fn update(change: impl FnOnce(&mut settings::Settings)) {
+    with_app(|app| {
+        change(&mut app.settings);
+        app.settings.save();
+    });
+}
