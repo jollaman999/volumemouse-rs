@@ -30,7 +30,8 @@ Run `volumemouse.exe`. A speaker icon appears in the notification area; click
 it for the menu:
 
 - **Volume step**: 1, 2 (default), 5 or 10 percent per wheel notch
-- **Show the volume**: a small bar near the cursor for a moment after a change
+- **Show the volume**: a small bar near the cursor for a moment after a change;
+  it stays in place while the wheel keeps turning
 - **Start at sign-in**: adds or removes the program under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 - **Exit**

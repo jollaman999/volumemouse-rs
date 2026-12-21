@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon,
-    DrawIconEx, GetClientRect, GetWindowRect, HICON, HWND_TOPMOST, KillTimer, LR_DEFAULTCOLOR,
+    DrawIconEx, GetClientRect, GetWindowRect, HICON, HWND_TOPMOST, IsWindowVisible, KillTimer, LR_DEFAULTCOLOR,
     LWA_ALPHA, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
     SetTimer, SetWindowPos, ShowWindow, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -91,27 +91,34 @@ impl Osd {
     }
 
     /// Shows `percent` next to `taskbar`, near `cursor`, for [`SHOW_MS`].
+    /// While the window is up it stays where it is and only the number
+    /// changes; it finds a new place when it shows again after hiding.
     pub fn show(&self, taskbar: HWND, cursor: POINT, percent: u32, muted: bool) {
         unsafe {
-            let dpi = match GetDpiForWindow(taskbar) {
-                0 => 96,
-                d => d as i32,
-            };
-            let px = |v: i32| v * dpi / 96;
-            let (w, h) = (px(WIDTH), px(HEIGHT));
-            let (x, y) = place(taskbar, cursor, w, h, px(MARGIN));
-            SHOWN.set((percent, muted, dpi * 100 / 96));
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                x,
-                y,
-                w,
-                h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-            let r = px(RADIUS) * 2;
-            SetWindowRgn(self.hwnd, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r)), true);
+            if IsWindowVisible(self.hwnd).as_bool() {
+                let (_, _, scale) = SHOWN.get();
+                SHOWN.set((percent, muted, scale));
+            } else {
+                let dpi = match GetDpiForWindow(taskbar) {
+                    0 => 96,
+                    d => d as i32,
+                };
+                let px = |v: i32| v * dpi / 96;
+                let (w, h) = (px(WIDTH), px(HEIGHT));
+                let (x, y) = place(taskbar, cursor, w, h, px(MARGIN));
+                SHOWN.set((percent, muted, dpi * 100 / 96));
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                let r = px(RADIUS) * 2;
+                SetWindowRgn(self.hwnd, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r)), true);
+            }
             let _ = InvalidateRect(Some(self.hwnd), None, false);
             SetTimer(Some(self.hwnd), HIDE_TIMER, SHOW_MS, None);
         }
