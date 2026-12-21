@@ -1,14 +1,15 @@
-# volumemouse-rs
+<h1 align="center">volumemouse-rs</h1>
 
-Control the volume with the mouse wheel over the Windows taskbar, without a
-global mouse hook.
+<p align="center">Control the volume with the mouse wheel over the Windows taskbar, without a global mouse hook.</p>
+
+<p align="center">English | <a href="README.ko.md">한국어</a> | <a href="README.ja.md">日本語</a> | <a href="README.zh-CN.md">简体中文</a></p>
 
 Turn the wheel with the cursor over the taskbar (on any monitor) and the
 system volume goes up or down. The wheel anywhere else is left alone.
 
 ## Why no hook
 
-Tools that do this usually install a low-level mouse hook (`WH_MOUSE_LL`).
+Tools that do this often install a low-level mouse hook (`WH_MOUSE_LL`).
 Windows then calls the hook for every mouse event of every program and waits
 for it, so each move, click and `SendInput` call pays for it. Programs that
 move the cursor or inject input often, such as remote control and KVM
@@ -57,7 +58,7 @@ and the mingw-w64 toolchain:
 
 ```sh
 make windows   # dist/volumemouse.exe
-make test      # unit tests of the wheel arithmetic and the icon
+make test      # unit tests
 make lock      # update Cargo.lock
 ```
 

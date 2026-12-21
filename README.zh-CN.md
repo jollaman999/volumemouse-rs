@@ -1,0 +1,56 @@
+<h1 align="center">volumemouse-rs</h1>
+
+<p align="center">无需全局鼠标钩子，在 Windows 任务栏上滚动鼠标滚轮即可调节音量。</p>
+
+<p align="center"><a href="README.md">English</a> | <a href="README.ko.md">한국어</a> | <a href="README.ja.md">日本語</a> | 简体中文</p>
+
+将光标放在任务栏（任意显示器）上滚动滚轮，系统音量就会升高或降低。在其他位置滚动滚轮不受影响。
+
+## 为什么不用钩子
+
+这类工具通常会安装低级鼠标钩子（`WH_MOUSE_LL`）。这样一来，Windows 会在每个程序的每个鼠标事件上
+调用该钩子并等待它完成，因此每次光标移动、点击和 `SendInput` 调用都会因此变慢。远程控制和 KVM
+软件这类频繁移动光标或注入输入的程序会明显变慢。
+
+volumemouse 改用 Raw Input（带 `RIDEV_INPUTSINK` 的 `RegisterRawInputDevices`）读取鼠标。
+Windows 只是把事件的副本发给 volumemouse，并不等待它。收到滚轮事件时，它会查看光标下的窗口
+（`WindowFromPoint`）；如果是任务栏（`Shell_TrayWnd` 或 `Shell_SecondaryTrayWnd`），就通过
+Core Audio（`IAudioEndpointVolume`）调节默认输出设备的主音量。
+
+它不安装钩子、不注入 DLL、不运行脚本，也不修改其他进程。
+
+## 使用方法
+
+运行 `volumemouse.exe`，通知区域会出现一个扬声器图标。点击图标打开菜单：
+
+- **版本**：显示版本号，点击后打开本页面
+- **音量步长**：滚轮每格 1、2（默认）、5 或 10 个百分点
+- **显示调整后的音量**：音量变化后，在光标附近短暂显示一个小音量条；持续滚动滚轮时它保持在原位
+- **登录时启动**：在 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 中添加或删除本程序
+- **退出**
+
+与音量键一样，向上滚动滚轮会取消静音。设置保存在 `HKCU\Software\volumemouse-rs`。菜单语言跟随
+Windows 显示语言，为英语、韩语、日语或简体中文（繁体中文 Windows 也显示简体中文）之一，其他语言显示英语。
+
+## 限制
+
+- Raw Input 无法拦截滚轮，因此任务栏仍会收到滚轮事件。在任务栏本身会响应滚轮的位置，两者都会发生。
+- 当以管理员身份运行的程序（如任务管理器）的窗口位于前台时，Windows 不会把鼠标输入发给非管理员程序，
+  因此在其他窗口来到前台之前不会有任何反应。
+
+## 构建
+
+Windows 程序在 Linux 上通过装有 Rust 和 mingw-w64 工具链的容器交叉编译：
+
+```sh
+make windows   # dist/volumemouse.exe
+make test      # 单元测试
+make lock      # 更新 Cargo.lock
+```
+
+用 `IMAGE` 指定容器镜像（`make windows IMAGE=...`）。构建时会运行 `x86_64-w64-mingw32-windres`
+（或 `WINDRES`）来嵌入图标、清单和版本信息。
+
+## 许可证
+
+Apache License 2.0。参见 [LICENSE](LICENSE)。
