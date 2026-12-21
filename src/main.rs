@@ -5,6 +5,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod icon;
+mod text;
 mod wheel;
 #[cfg(windows)]
 mod win;

@@ -13,7 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use super::{settings, text};
+use super::settings;
+use super::text;
 use crate::icon;
 
 /// What a menu choice asks for.
@@ -23,6 +24,9 @@ pub enum Choice {
     ToggleStart,
     Exit,
 }
+
+/// The tooltip, the same in every language.
+const TIP: &str = "volumemouse-rs";
 
 const ID_STEP: u32 = 100;
 const ID_OSD: u32 = 200;
@@ -56,7 +60,7 @@ impl Tray {
             hIcon: self.icon,
             ..Default::default()
         };
-        for (dst, src) in d.szTip.iter_mut().zip(text::get().tip.encode_utf16()).take(127) {
+        for (dst, src) in d.szTip.iter_mut().zip(TIP.encode_utf16()).take(127) {
             *dst = src;
         }
         d
@@ -95,7 +99,7 @@ impl Tray {
 /// Shows the menu at the cursor and waits for a choice. Runs a modal loop
 /// that dispatches messages, so callers must hold no borrow of the app.
 pub fn menu(hwnd: HWND, now: settings::Settings, starts: bool) -> Option<Choice> {
-    let t = text::get();
+    let t = text();
     let check = |on: bool| if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
     unsafe {
         let menu = CreatePopupMenu().ok()?;

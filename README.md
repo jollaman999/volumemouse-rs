@@ -37,8 +37,9 @@ it for the menu:
 - **Exit**
 
 Turning the wheel up unmutes, as the volume keys do. Settings are kept in
-`HKCU\Software\volumemouse-rs`. The menu is in Korean on a Korean Windows and
-in English elsewhere.
+`HKCU\Software\volumemouse-rs`. The menu follows the Windows display
+language: English, Korean, Japanese or Simplified Chinese (also on a
+Traditional Chinese Windows); any other language gets English.
 
 ## Limits
 

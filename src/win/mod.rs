@@ -10,7 +10,6 @@ mod audio;
 mod osd;
 mod settings;
 mod taskbar;
-mod text;
 mod tray;
 
 use std::cell::RefCell;
@@ -31,7 +30,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
+
+use crate::text::{self, Text};
 use crate::wheel::Accum;
+
+/// The text in the Windows display language.
+pub fn text() -> &'static Text {
+    text::for_langid(unsafe { GetUserDefaultUILanguage() })
+}
 
 /// The tray icon's callback message.
 const WM_TRAY: u32 = WM_APP + 1;
