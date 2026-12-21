@@ -4,10 +4,6 @@
 
 <p align="center"><a href="README.md">English</a> | <a href="README.ko.md">한국어</a> | <a href="README.ja.md">日本語</a> | 简体中文</p>
 
-<p align="center">
-  <img src="docs/demo.gif" alt="示意图：在窗口上滚动滚轮会滚动窗口；在任务栏上滚动则把音量调高到 58%，再调低到 50%，并显示在任务栏上方的小音量条中" width="720" />
-</p>
-
 将光标放在任务栏（任意显示器）上滚动滚轮，系统音量就会升高或降低。在其他位置滚动滚轮不受影响。
 
 ## 小巧轻量
@@ -65,7 +61,6 @@ Windows 程序在 Linux 上通过装有 Rust 和 mingw-w64 工具链的容器交
 make windows   # dist/volumemouse-rs.exe
 make test      # 单元测试
 make lock      # 更新 Cargo.lock
-make demo-gif  # 绘制 docs/demo.gif（Python 和 Pillow）
 ```
 
 用 `IMAGE` 指定容器镜像（`make windows IMAGE=...`）。构建时会运行 `x86_64-w64-mingw32-windres`
