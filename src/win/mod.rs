@@ -231,6 +231,7 @@ fn show_menu(hwnd: HWND) {
         return;
     };
     match choice {
+        tray::Choice::OpenPage => tray::open_page(),
         tray::Choice::Step(step) => update(|s| s.step = step),
         tray::Choice::ToggleOsd => update(|s| s.osd = !s.osd),
         tray::Choice::ToggleStart => settings::set_start_at_sign_in(!settings::starts_at_sign_in()),

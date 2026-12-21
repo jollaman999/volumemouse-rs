@@ -29,6 +29,7 @@ process.
 Run `volumemouse.exe`. A speaker icon appears in the notification area; click
 it for the menu:
 
+- **Version**: the version; click it to open this page
 - **Volume step**: 1, 2 (default), 5 or 10 percent per wheel notch
 - **Show the volume**: a small bar near the cursor for a moment after a change;
   it stays in place while the wheel keeps turning

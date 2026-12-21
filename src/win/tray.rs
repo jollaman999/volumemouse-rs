@@ -3,15 +3,15 @@
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
+    ShellExecuteW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
     GetCursorPos, GetSystemMetrics, HICON, HMENU, LR_DEFAULTCOLOR, MF_CHECKED, MF_POPUP,
     MF_SEPARATOR, MF_STRING, MENU_ITEM_FLAGS, PostMessageW, SM_CXSMICON, SetForegroundWindow,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
 };
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{HSTRING, PCWSTR, w};
 
 use super::settings;
 use super::text;
@@ -19,6 +19,7 @@ use crate::icon;
 
 /// What a menu choice asks for.
 pub enum Choice {
+    OpenPage,
     Step(u32),
     ToggleOsd,
     ToggleStart,
@@ -28,6 +29,7 @@ pub enum Choice {
 /// The tooltip, the same in every language.
 const TIP: &str = "volumemouse-rs";
 
+const ID_VERSION: u32 = 1;
 const ID_STEP: u32 = 100;
 const ID_OSD: u32 = 200;
 const ID_START: u32 = 201;
@@ -103,6 +105,9 @@ pub fn menu(hwnd: HWND, now: settings::Settings, starts: bool) -> Option<Choice>
     let check = |on: bool| if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
     unsafe {
         let menu = CreatePopupMenu().ok()?;
+        let version = format!("{} {}", t.version, env!("CARGO_PKG_VERSION"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_VERSION as usize, &HSTRING::from(version));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let steps = CreatePopupMenu().ok()?;
         for s in settings::STEPS {
             let _ = AppendMenuW(
@@ -120,6 +125,7 @@ pub fn menu(hwnd: HWND, now: settings::Settings, starts: bool) -> Option<Choice>
         let id = track(hwnd, menu);
         let _ = DestroyMenu(menu);
         match id {
+            ID_VERSION => Some(Choice::OpenPage),
             ID_OSD => Some(Choice::ToggleOsd),
             ID_START => Some(Choice::ToggleStart),
             ID_EXIT => Some(Choice::Exit),
@@ -128,6 +134,14 @@ pub fn menu(hwnd: HWND, now: settings::Settings, starts: bool) -> Option<Choice>
             }
             _ => None,
         }
+    }
+}
+
+/// Opens the project page in the default browser.
+pub fn open_page() {
+    let url = HSTRING::from(env!("CARGO_PKG_REPOSITORY"));
+    unsafe {
+        ShellExecuteW(None, w!("open"), &url, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
     }
 }
 

@@ -2,6 +2,8 @@
 //! Chinese after the Windows display language. Pure data, tested on any OS.
 
 pub struct Text {
+    /// Before the version number in the menu.
+    pub version: &'static str,
     pub step: &'static str,
     pub osd: &'static str,
     pub start: &'static str,
@@ -9,6 +11,7 @@ pub struct Text {
 }
 
 const EN: Text = Text {
+    version: "Version",
     step: "Volume step",
     osd: "Show the volume",
     start: "Start at sign-in",
@@ -16,6 +19,7 @@ const EN: Text = Text {
 };
 
 const KO: Text = Text {
+    version: "버전",
     step: "볼륨 단계",
     osd: "바뀐 볼륨 보이기",
     start: "로그인 때 시작",
@@ -23,6 +27,7 @@ const KO: Text = Text {
 };
 
 const JA: Text = Text {
+    version: "バージョン",
     step: "音量のステップ",
     osd: "変更した音量を表示",
     start: "サインイン時に起動",
@@ -30,6 +35,7 @@ const JA: Text = Text {
 };
 
 const ZH_CN: Text = Text {
+    version: "版本",
     step: "音量步长",
     osd: "显示调整后的音量",
     start: "登录时启动",
@@ -70,7 +76,7 @@ mod tests {
     #[test]
     fn every_text_is_set() {
         for t in [&EN, &KO, &JA, &ZH_CN] {
-            for s in [t.step, t.osd, t.start, t.exit] {
+            for s in [t.version, t.step, t.osd, t.start, t.exit] {
                 assert!(!s.is_empty());
             }
         }
