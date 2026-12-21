@@ -11,6 +11,9 @@ use std::process::Command;
 #[path = "src/icon.rs"]
 mod icon;
 
+/// The year in the copyright notice of the version information.
+const COPYRIGHT_YEAR: &str = "2026";
+
 /// Icon sizes in the file icon. The tray icon is drawn at run time.
 const ICON_SIZES: [u32; 7] = [16, 20, 24, 32, 40, 48, 64];
 /// The file icon's colour, a blue that reads on light and dark backgrounds.
@@ -95,10 +98,18 @@ fn version_info() -> String {
     let numbers = version_numbers().join(",");
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     let description = std::env::var("CARGO_PKG_DESCRIPTION").unwrap_or_default();
+    // Cargo joins several authors with a colon.
+    let authors = std::env::var("CARGO_PKG_AUTHORS")
+        .unwrap_or_default()
+        .replace(':', ", ");
+    let license = std::env::var("CARGO_PKG_LICENSE").unwrap_or_default();
+    let copyright = format!("Copyright (c) {COPYRIGHT_YEAR} {authors}. {license}");
     let strings = [
+        ("CompanyName", authors),
         ("FileDescription", description),
         ("FileVersion", version.clone()),
         ("InternalName", "volumemouse-rs".to_string()),
+        ("LegalCopyright", copyright),
         ("OriginalFilename", "volumemouse-rs.exe".to_string()),
         ("ProductName", "volumemouse-rs".to_string()),
         ("ProductVersion", version),

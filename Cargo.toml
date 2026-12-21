@@ -4,6 +4,7 @@ version = "0.0.0"
 edition = "2024"
 description = "Control the volume with the mouse wheel over the Windows taskbar, without a global mouse hook"
 license = "Apache-2.0"
+authors = ["jollaman999"]
 repository = "https://github.com/jollaman999/volumemouse-rs"
 publish = false
 
