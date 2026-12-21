@@ -9,7 +9,7 @@ IN_DOCKER = docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp \
 	-e CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C target-feature=+crt-static" \
 	-v "$(CURDIR)":/src:ro -v "$(CURDIR)/$(OUT)":/out -w /src $(IMAGE)
 
-.PHONY: windows test lock clean
+.PHONY: windows test lock demo-gif clean
 
 windows:
 	mkdir -p $(OUT) $(DIST)
@@ -25,6 +25,10 @@ lock:
 	mkdir -p $(OUT)
 	docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp -e CARGO_HOME=/out/cargo \
 		-v "$(CURDIR)":/src -v "$(CURDIR)/$(OUT)":/out -w /src $(IMAGE) cargo update
+
+# Draws the README's GIF on this machine (needs Python with Pillow).
+demo-gif:
+	python3 scripts/demo_gif.py docs/demo.gif
 
 clean:
 	rm -rf target $(DIST)

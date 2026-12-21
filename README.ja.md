@@ -4,6 +4,10 @@
 
 <p align="center"><a href="README.md">English</a> | <a href="README.ko.md">한국어</a> | 日本語 | <a href="README.zh-CN.md">简体中文</a></p>
 
+<p align="center">
+  <img src="docs/demo.gif" alt="イラスト: ウィンドウ上のホイールはウィンドウをスクロールし、タスクバー上のホイールは音量を 58% まで上げて 50% に下げ、タスクバーの上の小さなバーに表示します" width="720" />
+</p>
+
 カーソルをタスクバー(どのモニターでも)の上に置いてホイールを回すと、システムの音量が上下します。
 それ以外の場所でのホイール操作には手を出しません。
 
@@ -61,6 +65,7 @@ Windows 版は、Linux 上で Rust と mingw-w64 ツールチェーンの入っ�
 make windows   # dist/volumemouse-rs.exe
 make test      # ユニットテスト
 make lock      # Cargo.lock を更新
+make demo-gif  # docs/demo.gif を描画 (Python と Pillow)
 ```
 
 `IMAGE` でコンテナイメージを指定します(`make windows IMAGE=...`)。ビルドでは、アイコン、

@@ -4,6 +4,10 @@
 
 <p align="center">English | <a href="README.ko.md">한국어</a> | <a href="README.ja.md">日本語</a> | <a href="README.zh-CN.md">简体中文</a></p>
 
+<p align="center">
+  <img src="docs/demo.gif" alt="An illustration: the wheel over a window scrolls the window; over the taskbar it turns the volume up to 58 percent and down to 50, shown in a small bar above the taskbar" width="720" />
+</p>
+
 Turn the wheel with the cursor over the taskbar (on any monitor) and the
 system volume goes up or down. The wheel anywhere else is left alone.
 
@@ -68,6 +72,7 @@ and the mingw-w64 toolchain:
 make windows   # dist/volumemouse-rs.exe
 make test      # unit tests
 make lock      # update Cargo.lock
+make demo-gif  # draw docs/demo.gif (Python with Pillow)
 ```
 
 `IMAGE` names the container image (`make windows IMAGE=...`). The build

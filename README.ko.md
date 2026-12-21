@@ -4,6 +4,10 @@
 
 <p align="center"><a href="README.md">English</a> | 한국어 | <a href="README.ja.md">日本語</a> | <a href="README.zh-CN.md">简体中文</a></p>
 
+<p align="center">
+  <img src="docs/demo.gif" alt="그림: 창 위에서 굴린 휠은 창을 스크롤하고, 작업표시줄 위에서 굴린 휠은 볼륨을 58 퍼센트까지 올렸다가 50 으로 내리며 작업표시줄 위 작은 막대에 보여 줍니다" width="720" />
+</p>
+
 커서를 작업표시줄 위(어느 모니터든)에 두고 휠을 굴리면 시스템 볼륨이 오르내립니다.
 다른 곳에서 굴린 휠은 건드리지 않습니다.
 
@@ -62,6 +66,7 @@ Windows 프로그램은 Linux 에서 Rust 와 mingw-w64 툴체인이 든 컨테�
 make windows   # dist/volumemouse-rs.exe
 make test      # 단위 테스트
 make lock      # Cargo.lock 갱신
+make demo-gif  # docs/demo.gif 그리기 (Python, Pillow)
 ```
 
 `IMAGE` 로 컨테이너 이미지를 지정합니다(`make windows IMAGE=...`). 빌드는 아이콘, 매니페스트,
