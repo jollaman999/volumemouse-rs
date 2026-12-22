@@ -44,12 +44,14 @@ it for the menu:
   it stays in place while the wheel keeps turning. Click or drag the bar to set
   the volume, click the speaker to mute or unmute. It stays while the cursor is
   on it, and the wheel works there too
+- **Keep muted**: on by default, so changing the volume leaves the mute as it is
+  and only a click on the speaker changes it. When off, raising the volume
+  unmutes
 - **Start at sign-in**: adds or removes the program under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 - **Exit**
 
-Changing the volume leaves the mute as it is; only a click on the speaker
-changes it. Settings are kept in
+Settings are kept in
 `HKCU\Software\volumemouse-rs`. The menu follows the Windows display
 language: English, Korean, Japanese or Simplified Chinese (also on a
 Traditional Chinese Windows); any other language gets English.

@@ -22,6 +22,7 @@ pub enum Choice {
     OpenPage,
     Step(u32),
     ToggleOsd,
+    ToggleKeepMute,
     ToggleStart,
     Exit,
 }
@@ -33,6 +34,7 @@ const ID_VERSION: u32 = 1;
 const ID_STEP: u32 = 100;
 const ID_OSD: u32 = 200;
 const ID_START: u32 = 201;
+const ID_KEEP_MUTE: u32 = 202;
 const ID_EXIT: u32 = 299;
 
 pub struct Tray {
@@ -119,6 +121,12 @@ pub fn menu(hwnd: HWND, now: settings::Settings, starts: bool) -> Option<Choice>
         }
         let _ = AppendMenuW(menu, MF_POPUP, steps.0 as usize, &HSTRING::from(t.step));
         let _ = AppendMenuW(menu, MF_STRING | check(now.osd), ID_OSD as usize, &HSTRING::from(t.osd));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | check(now.keep_mute),
+            ID_KEEP_MUTE as usize,
+            &HSTRING::from(t.keep_mute),
+        );
         let _ = AppendMenuW(menu, MF_STRING | check(starts), ID_START as usize, &HSTRING::from(t.start));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, ID_EXIT as usize, &HSTRING::from(t.exit));
@@ -127,6 +135,7 @@ pub fn menu(hwnd: HWND, now: settings::Settings, starts: bool) -> Option<Choice>
         match id {
             ID_VERSION => Some(Choice::OpenPage),
             ID_OSD => Some(Choice::ToggleOsd),
+            ID_KEEP_MUTE => Some(Choice::ToggleKeepMute),
             ID_START => Some(Choice::ToggleStart),
             ID_EXIT => Some(Choice::Exit),
             id if id > ID_STEP && settings::STEPS.contains(&(id - ID_STEP)) => {

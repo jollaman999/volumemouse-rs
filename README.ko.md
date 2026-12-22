@@ -40,11 +40,13 @@ volumemouse-rs 는 대신 Raw Input(`RIDEV_INPUTSINK` 를 준 `RegisterRawInputD
   휠을 계속 굴리는 동안에는 그 자리에 머뭅니다. 막대를 클릭하거나 드래그하면 그 위치의 볼륨이
   되고, 스피커를 클릭하면 음소거를 켜고 끕니다. 커서가 위에 있는 동안에는 사라지지 않고,
   그 위에서 휠을 굴려도 조절됩니다
+- **음소거 유지**: 기본으로 켜져 있어서, 볼륨을 바꿔도 음소거는 그대로이고 스피커를 클릭할 때만
+  바뀝니다. 끄면 볼륨을 올릴 때 음소거가 풀립니다
 - **로그인 때 시작**: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 에
   프로그램을 넣거나 뺍니다
 - **끝내기**
 
-볼륨을 바꿔도 음소거는 그대로이고, 스피커를 클릭할 때만 바뀝니다. 설정은 `HKCU\Software\volumemouse-rs` 에
+설정은 `HKCU\Software\volumemouse-rs` 에
 저장합니다. 메뉴는 Windows 표시 언어를 따라 영어, 한국어, 일본어, 简体中文(번체 중국어
 Windows 에서도) 중 하나로 나오고, 그 밖의 언어에서는 영어로 나옵니다.
 

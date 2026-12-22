@@ -34,33 +34,22 @@ impl Audio {
     }
 
     /// Moves the volume `notches` steps of `step` percent, up when
-    /// positive. Leaves the mute as it is.
-    pub fn step(&self, notches: i32, step: u32) -> Result<Level> {
+    /// positive. Going up unmutes, also at 100, unless `keep_mute`.
+    pub fn step(&self, notches: i32, step: u32, keep_mute: bool) -> Result<Level> {
         let volume = self.volume()?;
-        unsafe {
-            let now = volume.GetMasterVolumeLevelScalar()?;
-            let to = wheel::next_level(now, notches, step);
-            if to != now {
-                volume.SetMasterVolumeLevelScalar(to, std::ptr::null())?;
-            }
-            Ok(Level {
-                percent: wheel::percent(to),
-                muted: volume.GetMute()?.as_bool(),
-            })
-        }
+        let now = unsafe { volume.GetMasterVolumeLevelScalar()? };
+        let to = wheel::next_level(now, notches, step);
+        apply(&volume, (to != now).then_some(to), notches > 0 && !keep_mute)?;
+        level(&volume, wheel::percent(to))
     }
 
-    /// Sets the volume to `percent`. Leaves the mute as it is.
-    pub fn set(&self, percent: u32) -> Result<Level> {
+    /// Sets the volume to `percent`. Going up unmutes unless `keep_mute`.
+    pub fn set(&self, percent: u32, keep_mute: bool) -> Result<Level> {
         let percent = percent.min(100);
         let volume = self.volume()?;
-        unsafe {
-            volume.SetMasterVolumeLevelScalar(percent as f32 / 100.0, std::ptr::null())?;
-            Ok(Level {
-                percent,
-                muted: volume.GetMute()?.as_bool(),
-            })
-        }
+        let now = wheel::percent(unsafe { volume.GetMasterVolumeLevelScalar()? });
+        apply(&volume, Some(percent as f32 / 100.0), percent > now && !keep_mute)?;
+        level(&volume, percent)
     }
 
     /// Mutes, or unmutes when muted.
@@ -75,4 +64,25 @@ impl Audio {
             })
         }
     }
+}
+
+/// Sets the level, if any, and unmutes if asked.
+fn apply(volume: &IAudioEndpointVolume, to: Option<f32>, unmute: bool) -> Result<()> {
+    unsafe {
+        if let Some(to) = to {
+            volume.SetMasterVolumeLevelScalar(to, std::ptr::null())?;
+        }
+        if unmute && volume.GetMute()?.as_bool() {
+            volume.SetMute(false, std::ptr::null())?;
+        }
+    }
+    Ok(())
+}
+
+/// `percent` with the mute as it now is.
+fn level(volume: &IAudioEndpointVolume, percent: u32) -> Result<Level> {
+    Ok(Level {
+        percent,
+        muted: unsafe { volume.GetMute()? }.as_bool(),
+    })
 }

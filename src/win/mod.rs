@@ -210,8 +210,8 @@ impl App {
         if notches == 0 {
             return;
         }
-        let step = self.settings.step;
-        let Some(level) = self.change(|audio| audio.step(notches, step)) else {
+        let settings::Settings { step, keep_mute, .. } = self.settings;
+        let Some(level) = self.change(|audio| audio.step(notches, step, keep_mute)) else {
             return;
         };
         match place {
@@ -234,8 +234,9 @@ impl App {
 /// A click or drag on the OSD, called from its window procedure.
 fn osd_action(action: osd::Action) {
     with_app(|app| {
+        let keep_mute = app.settings.keep_mute;
         let level = app.change(|audio| match action {
-            osd::Action::Set(percent) => audio.set(percent),
+            osd::Action::Set(percent) => audio.set(percent, keep_mute),
             osd::Action::ToggleMute => audio.toggle_mute(),
         });
         if let Some(level) = level {
@@ -256,6 +257,7 @@ fn show_menu(hwnd: HWND) {
         tray::Choice::OpenPage => tray::open_page(),
         tray::Choice::Step(step) => update(|s| s.step = step),
         tray::Choice::ToggleOsd => update(|s| s.osd = !s.osd),
+        tray::Choice::ToggleKeepMute => update(|s| s.keep_mute = !s.keep_mute),
         tray::Choice::ToggleStart => settings::set_start_at_sign_in(!settings::starts_at_sign_in()),
         tray::Choice::Exit => unsafe {
             let _ = DestroyWindow(hwnd);

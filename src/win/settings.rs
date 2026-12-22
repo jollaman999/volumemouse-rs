@@ -24,6 +24,8 @@ pub struct Settings {
     pub step: u32,
     /// Whether to show the volume after a change.
     pub osd: bool,
+    /// Whether raising the volume leaves the mute on.
+    pub keep_mute: bool,
 }
 
 impl Settings {
@@ -32,12 +34,14 @@ impl Settings {
             .filter(|s| STEPS.contains(s))
             .unwrap_or(DEFAULT_STEP);
         let osd = read_dword(KEY, w!("Osd")).is_none_or(|v| v != 0);
-        Self { step, osd }
+        let keep_mute = read_dword(KEY, w!("KeepMute")).is_none_or(|v| v != 0);
+        Self { step, osd, keep_mute }
     }
 
     pub fn save(&self) {
         write(KEY, w!("Step"), REG_DWORD, &self.step.to_le_bytes());
         write(KEY, w!("Osd"), REG_DWORD, &u32::from(self.osd).to_le_bytes());
+        write(KEY, w!("KeepMute"), REG_DWORD, &u32::from(self.keep_mute).to_le_bytes());
     }
 }
 
