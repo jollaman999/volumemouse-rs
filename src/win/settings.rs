@@ -24,7 +24,7 @@ pub struct Settings {
     pub step: u32,
     /// Whether to show the volume after a change.
     pub osd: bool,
-    /// Whether raising the volume leaves the mute on.
+    /// Whether raising the volume leaves the user's mute on.
     pub keep_mute: bool,
 }
 

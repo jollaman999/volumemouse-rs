@@ -45,6 +45,29 @@ pub fn percent(level: f32) -> u32 {
     (level.clamp(0.0, 1.0) * 100.0).round() as u32
 }
 
+/// The mute, and whether reaching 0 put it on rather than the user.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Mute {
+    pub on: bool,
+    pub by_zero: bool,
+}
+
+/// The mute after the volume went from percent `from` to `to`, raised when
+/// `up`. Reaching 0 mutes, and going up from there takes that mute off
+/// again. Going up takes the user's own mute off only without `keep`.
+pub fn next_mute(mute: Mute, from: u32, to: u32, up: bool, keep: bool) -> Mute {
+    // Raised or unmuted elsewhere since: no longer the mute of reaching 0.
+    let by_zero = mute.by_zero && mute.on && from == 0;
+    if up {
+        let on = mute.on && keep && !by_zero;
+        Mute { on, by_zero: false }
+    } else if to == 0 {
+        Mute { on: true, by_zero: by_zero || !mute.on }
+    } else {
+        Mute { on: mute.on, by_zero }
+    }
+}
+
 /// The whole percent at `x` on a slider from `left` to `right`; 0 or 100
 /// beyond its ends.
 pub fn percent_at(x: i32, left: i32, right: i32) -> u32 {
@@ -111,6 +134,27 @@ mod tests {
         assert_eq!(percent_at(-500, 46, 170), 0);
         assert_eq!(percent_at(5000, 46, 170), 100);
         assert_eq!(percent_at(10, 10, 10), 0);
+    }
+
+    #[test]
+    fn mute_at_zero() {
+        let off = Mute::default();
+        let user = Mute { on: true, by_zero: false };
+        let zero = Mute { on: true, by_zero: true };
+        for keep in [true, false] {
+            assert_eq!(next_mute(off, 2, 0, false, keep), zero);
+            assert_eq!(next_mute(zero, 0, 0, false, keep), zero);
+            assert_eq!(next_mute(zero, 0, 2, true, keep), off);
+            assert_eq!(next_mute(off, 4, 2, false, keep), off);
+            assert_eq!(next_mute(off, 2, 4, true, keep), off);
+            // Muted by the user before it reached 0.
+            assert_eq!(next_mute(user, 2, 0, false, keep), user);
+        }
+        assert_eq!(next_mute(user, 0, 2, true, true), user);
+        assert_eq!(next_mute(user, 0, 2, true, false), off);
+        assert_eq!(next_mute(user, 100, 100, true, false), off);
+        // Raised elsewhere while muted: from then on the user's mute.
+        assert_eq!(next_mute(zero, 30, 32, true, true), user);
     }
 
     #[test]

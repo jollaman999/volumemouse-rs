@@ -44,9 +44,9 @@ it for the menu:
   it stays in place while the wheel keeps turning. Click or drag the bar to set
   the volume, click the speaker to mute or unmute. It stays while the cursor is
   on it, and the wheel works there too
-- **Keep muted**: on by default, so changing the volume leaves the mute as it is
-  and only a click on the speaker changes it. When off, raising the volume
-  unmutes
+- **Keep muted**: on by default, so a mute you turned on stays when the volume
+  goes up. When off, raising the volume unmutes. Either way, reaching 0 mutes
+  and going up from there unmutes again
 - **Start at sign-in**: adds or removes the program under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 - **Exit**
