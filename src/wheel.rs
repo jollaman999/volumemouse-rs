@@ -1,4 +1,4 @@
-//! Turning wheel deltas into volume steps. Pure arithmetic, tested on any OS.
+//! Turning wheel deltas and slider positions into volume levels. Pure arithmetic, tested on any OS.
 
 /// One notch of a standard mouse wheel (WHEEL_DELTA).
 pub const NOTCH: i32 = 120;
@@ -43,6 +43,15 @@ pub fn next_level(level: f32, notches: i32, step: u32) -> f32 {
 /// A level as the whole percent shown to the user.
 pub fn percent(level: f32) -> u32 {
     (level.clamp(0.0, 1.0) * 100.0).round() as u32
+}
+
+/// The whole percent at `x` on a slider from `left` to `right`; 0 or 100
+/// beyond its ends.
+pub fn percent_at(x: i32, left: i32, right: i32) -> u32 {
+    if right <= left {
+        return 0;
+    }
+    percent((x - left) as f32 / (right - left) as f32)
 }
 
 #[cfg(test)]
@@ -91,6 +100,17 @@ mod tests {
         assert_eq!(next_level(0.01, -1, 2), 0.0);
         // A level set elsewhere between percents rounds first.
         assert_eq!(next_level(0.4249, 1, 5), 0.47);
+    }
+
+    #[test]
+    fn slider_positions() {
+        assert_eq!(percent_at(46, 46, 170), 0);
+        assert_eq!(percent_at(108, 46, 170), 50);
+        assert_eq!(percent_at(170, 46, 170), 100);
+        // Dragged past the ends, also off the window.
+        assert_eq!(percent_at(-500, 46, 170), 0);
+        assert_eq!(percent_at(5000, 46, 170), 100);
+        assert_eq!(percent_at(10, 10, 10), 0);
     }
 
     #[test]

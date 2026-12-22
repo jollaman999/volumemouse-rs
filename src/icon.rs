@@ -5,14 +5,17 @@
 /// Supersampling per axis for the anti-aliased edges.
 const SAMPLES: u32 = 4;
 
-/// True where the speaker covers the point (u, v), both 0.0 to 1.0 from
-/// the top left. A box, a cone opening to the right and two sound waves.
-fn covers(u: f32, v: f32) -> bool {
+/// True where the speaker's body covers the point (u, v), both 0.0 to 1.0
+/// from the top left. A box and a cone opening to the right.
+fn body(u: f32, v: f32) -> bool {
     let dy = (v - 0.5).abs();
-    if (0.08..0.28).contains(&u) && dy <= 0.14 {
-        return true;
-    }
-    if (0.28..0.52).contains(&u) && dy <= 0.14 + (u - 0.28) / 0.24 * 0.24 {
+    ((0.08..0.28).contains(&u) && dy <= 0.14)
+        || ((0.28..0.52).contains(&u) && dy <= 0.14 + (u - 0.28) / 0.24 * 0.24)
+}
+
+/// The body and two sound waves.
+fn sounding(u: f32, v: f32) -> bool {
+    if body(u, v) {
         return true;
     }
     let (cx, cy) = (0.44, 0.5);
@@ -25,9 +28,25 @@ fn covers(u: f32, v: f32) -> bool {
     (d - 0.24).abs() <= half || (d - 0.42).abs() <= half
 }
 
+/// The body and a cross in place of the waves.
+fn silent(u: f32, v: f32) -> bool {
+    let (dx, dy) = ((u - 0.78).abs(), (v - 0.5).abs());
+    body(u, v) || (dx <= 0.16 && dy <= 0.16 && (dx - dy).abs() <= 0.06)
+}
+
 /// A `size` x `size` speaker in `rgb`, as RGBA rows from the top. Alpha
 /// carries the shape; the colour is the same everywhere.
 pub fn speaker(size: u32, rgb: [u8; 3]) -> Vec<u8> {
+    draw(size, rgb, sounding)
+}
+
+/// [`speaker`] with a cross in place of the sound waves.
+#[allow(dead_code)]
+pub fn speaker_muted(size: u32, rgb: [u8; 3]) -> Vec<u8> {
+    draw(size, rgb, silent)
+}
+
+fn draw(size: u32, rgb: [u8; 3], covers: fn(f32, f32) -> bool) -> Vec<u8> {
     let mut out = Vec::with_capacity((size * size * 4) as usize);
     let n = (SAMPLES * SAMPLES) as f32;
     for y in 0..size {
@@ -127,6 +146,20 @@ mod tests {
         assert_eq!(alpha(0, 0), 0);
         assert_eq!(alpha(31, 0), 0);
         assert!((0..s).map(|x| alpha(x, 16)).filter(|&a| a == 0).count() > 3);
+    }
+
+    #[test]
+    fn muted_has_a_cross() {
+        let s = 32;
+        let rgba = speaker_muted(s, [255, 255, 255]);
+        let alpha = |x: u32, y: u32| rgba[((y * s + x) * 4 + 3) as usize];
+        // The box, the middle of the cross and, unlike the waves, nothing
+        // straight above that middle.
+        assert_eq!(alpha(5, 16), 255);
+        assert!(alpha(25, 16) > 128);
+        assert_eq!(alpha(25, 11), 0);
+        // The gap between the cone and the cross.
+        assert_eq!(alpha(18, 16), 0);
     }
 
     #[test]

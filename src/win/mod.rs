@@ -200,26 +200,48 @@ unsafe fn wheel_delta(lp: LPARAM) -> Option<i32> {
 
 impl App {
     fn wheel(&mut self, delta: i32) {
-        let Some((bar, cursor)) = taskbar::under_cursor() else {
+        // Over the OSD the wheel works as it does over the taskbar.
+        let place = taskbar::under_cursor();
+        if place.is_none() && !self.osd.under_cursor() {
             self.accum.reset();
             return;
-        };
+        }
         let notches = self.accum.feed(delta);
         if notches == 0 {
             return;
         }
+        let step = self.settings.step;
+        let Some(level) = self.change(|audio| audio.step(notches, step)) else {
+            return;
+        };
+        match place {
+            Some((bar, cursor)) if self.settings.osd => {
+                self.osd.show(bar, cursor, level.percent, level.muted);
+            }
+            _ => self.osd.update(level.percent, level.muted),
+        }
+    }
+
+    /// Runs `f` on the audio device, None when there is none or it fails.
+    fn change(&mut self, f: impl FnOnce(&audio::Audio) -> Result<audio::Level>) -> Option<audio::Level> {
         if self.audio.is_none() {
             self.audio = audio::Audio::new().ok();
         }
-        let Some(audio) = &self.audio else {
-            return;
-        };
-        if let Ok(level) = audio.step(notches, self.settings.step)
-            && self.settings.osd
-        {
-            self.osd.show(bar, cursor, level.percent, level.muted);
-        }
+        f(self.audio.as_ref()?).ok()
     }
+}
+
+/// A click or drag on the OSD, called from its window procedure.
+fn osd_action(action: osd::Action) {
+    with_app(|app| {
+        let level = app.change(|audio| match action {
+            osd::Action::Set(percent) => audio.set(percent),
+            osd::Action::ToggleMute => audio.toggle_mute(),
+        });
+        if let Some(level) = level {
+            app.osd.update(level.percent, level.muted);
+        }
+    });
 }
 
 fn show_menu(hwnd: HWND) {
