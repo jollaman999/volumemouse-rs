@@ -4,6 +4,10 @@
 
 <p align="center">English | <a href="README.ko.md">한국어</a> | <a href="README.ja.md">日本語</a> | <a href="README.zh-CN.md">简体中文</a></p>
 
+<p align="center">
+  <img src="docs/demo.gif" alt="The wheel over the taskbar turns the volume up and down in a small bar above it; the bar is clicked and dragged to set the volume, and its speaker is clicked to mute and unmute" width="520" />
+</p>
+
 Turn the wheel with the cursor over the taskbar (on any monitor) and the
 system volume goes up or down. The wheel anywhere else is left alone.
 
@@ -59,7 +63,9 @@ Traditional Chinese Windows); any other language gets English.
 ## Limits
 
 - Raw Input cannot swallow the wheel, so the taskbar still gets it too. Where
-  the taskbar itself reacts to the wheel, both happen.
+  the taskbar itself reacts to the wheel, both happen. On Windows 11
+  that is the case over Windows' own speaker icon: a notch counts twice there,
+  and going up unmutes even with "Keep muted" on.
 - While a window of an elevated program (such as Task Manager) is in front,
   Windows delivers no mouse input to a program that is not elevated, so
   nothing happens until another window is in front.
