@@ -71,6 +71,9 @@ pub trait Host {
     fn button_down(&self) -> bool {
         false
     }
+    /// Has the screen show what was done to the window, though the thread
+    /// is about to wait.
+    fn flush(&self) {}
     /// Has the running program let go of its hotkeys while a field waits
     /// for a key. Said again every [`READ_EVERY`]: it takes them back by
     /// itself once that stops.
@@ -708,6 +711,7 @@ impl eframe::App for Window<'_> {
         // Quit from the menu, macOS ends the process after this.
         if cfg!(target_os = "macos") {
             self.hide.iter().for_each(|hide| hide());
+            self.host.flush();
             self.updates.borrow_mut().finish(self.host);
         }
     }

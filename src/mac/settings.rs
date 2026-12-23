@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSEvent,
     NSEventMask, NSEventModifierFlags, NSEventType, NSMenuItem, NSRunningApplication, NSWorkspace,
@@ -468,6 +468,10 @@ impl Host for Mac {
 
     fn open_page(&self, url: &str) {
         menu::open_page(url);
+    }
+
+    fn flush(&self) {
+        let () = unsafe { msg_send![class!(CATransaction), flush] };
     }
 
     fn lend_hotkeys(&self, on: bool) {
