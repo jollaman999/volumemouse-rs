@@ -12,6 +12,7 @@ test:
 	gjs -m tests/test.js
 	gjs -m tests/audio.js
 	gjs -m tests/osd.js
+	gjs -m tests/updates.js
 	glib-compile-schemas --strict --dry-run schemas
 
 # The compiled schema lets the archive work also when only unpacked.

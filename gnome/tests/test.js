@@ -171,6 +171,8 @@ test('the words are those of src/text.rs', () => {
         for (const [name, word] of Object.entries(words)) {
             if (name === 'placeTopBar')
                 eq(word !== '', true, `${lang}.${name}`);
+            else if (name === 'updateTo')
+                eq(word.split('{}').length, 2, `${lang}.${name}`);
             else
                 eq(word, rust[name], `${lang}.${name}`);
         }

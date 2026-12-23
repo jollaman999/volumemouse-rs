@@ -17,11 +17,16 @@ const ornament = on => on ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE;
 
 export const Indicator = GObject.registerClass(
 class VolumemouseIndicator extends PanelMenu.Button {
-    /** `audio` gives the output devices, `toggleMute` answers a middle click. */
-    constructor(extension, settings, audio, toggleMute) {
+    /**
+     * `audio` gives the output devices, `toggleMute` answers a middle click,
+     * `openReleases` the item for a new version.
+     */
+    constructor(extension, settings, audio, toggleMute, openReleases) {
         super(0.5, extension.metadata.name);
         this._settings = settings;
         this._audio = audio;
+        this._openReleases = openReleases;
+        this._newVersion = null;
 
         this.add_child(new St.Icon({
             gicon: Gio.icon_new_for_string(`${extension.path}/icons/volumemouse-symbolic.svg`),
@@ -50,6 +55,7 @@ class VolumemouseIndicator extends PanelMenu.Button {
         this.menu.addAction(`${t.version} ${extension.metadata['version-name']}`,
             () => Gio.AppInfo.launch_default_for_uri(extension.metadata.url,
                 global.create_app_launch_context(0, -1)));
+        this._update = this.menu.addAction('', () => this._openReleases());
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
         const steps = new PopupMenu.PopupSubMenuMenuItem(t.step);
@@ -76,6 +82,7 @@ class VolumemouseIndicator extends PanelMenu.Button {
 
         this._sync();
         this.syncOutputs();
+        this.setUpdate(this._newVersion);
     }
 
     _sync() {
@@ -87,6 +94,13 @@ class VolumemouseIndicator extends PanelMenu.Button {
             this._settings.set_string('osd-last', style);
         this._osd.setToggleState(style !== 'off');
         this._keepMute.setToggleState(this._settings.get_boolean('keep-mute'));
+    }
+
+    /** Offers the new version, or none when it is null. */
+    setUpdate(version) {
+        this._newVersion = version;
+        this._update.visible = version !== null;
+        this._update.label.text = text(this._settings).updateTo.replace('{}', version ?? '');
     }
 
     /** Lists the output devices again. */

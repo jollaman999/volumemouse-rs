@@ -9,7 +9,9 @@ import Gtk from 'gi://Gtk';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
+import {RELEASES_PAGE, latestVersion} from './github.js';
 import {LANGUAGES, text} from './text.js';
+import {Check, HOURS} from './updates.js';
 
 const isFunctionKey = keyval => keyval >= Gdk.KEY_F1 && keyval <= Gdk.KEY_F35;
 
@@ -136,6 +138,10 @@ export default class VolumemousePreferences extends ExtensionPreferences {
         window.title = `volumemouse ${this.metadata['version-name']}`;
 
         this._addPage(window);
+        window.connect('close-request', () => {
+            window._check.destroy();
+            return Gdk.EVENT_PROPAGATE;
+        });
     }
 
     /** Adds the page, and again in another language once that is chosen. */
@@ -149,6 +155,7 @@ export default class VolumemousePreferences extends ExtensionPreferences {
             settings.disconnect(chosen);
             // After the list that is in use.
             GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                window._check.destroy();
                 window.remove(page);
                 this._addPage(window);
                 return GLib.SOURCE_REMOVE;
@@ -217,12 +224,73 @@ export default class VolumemousePreferences extends ExtensionPreferences {
                 Object.keys(names).filter(k => k !== key)));
         }
 
+        const updates = group(t.updates);
+        updates.add(this._versionRow(window, settings, t));
+        const check = new Adw.SwitchRow({title: t.updateCheck});
+        settings.bind('update-check', check, 'active', Gio.SettingsBindFlags.DEFAULT);
+        updates.add(check);
+        const every = this._hoursRow(settings, t);
+        settings.bind('update-check', every, 'sensitive', Gio.SettingsBindFlags.GET);
+        updates.add(every);
+
         const reset = new Adw.ButtonRow({title: t.defaults});
         reset.connect('activated', () => {
-            for (const key of settings.settings_schema.list_keys())
-                settings.reset(key);
+            for (const key of settings.settings_schema.list_keys()) {
+                // Not settings: the version would be told again.
+                if (key !== 'update-looked' && key !== 'update-told')
+                    settings.reset(key);
+            }
         });
         group('').add(reset);
+    }
+
+    /** This version, what is known of a newer one, and a button to look for it. */
+    _versionRow(window, settings, t) {
+        const version = this.metadata['version-name'];
+        const row = new Adw.ActionRow({title: `${t.version} ${version}`});
+        const button = label => {
+            const b = new Gtk.Button({label, valign: Gtk.Align.CENTER});
+            row.add_suffix(b);
+            return b;
+        };
+        const open = button(t.openDownloads);
+        open.connect('clicked', () => Gio.AppInfo.launch_default_for_uri(RELEASES_PAGE,
+            window.get_display().get_app_launch_context()));
+        const now = button(t.checkNow);
+        now.connect('clicked', () => window._check.look());
+        window._check = new Check(settings, version,
+            cancellable => latestVersion(version, cancellable),
+            (state, found) => {
+                row.subtitle = {
+                    idle: '',
+                    checking: t.checking,
+                    failed: t.checkFailed,
+                    latest: t.upToDate,
+                    new: t.updateTo.replace('{}', found),
+                }[state];
+                open.visible = state === 'new';
+                now.sensitive = state !== 'checking';
+            });
+        return row;
+    }
+
+    _hoursRow(settings, t) {
+        const row = new Adw.ComboRow({
+            title: t.updateEvery,
+            model: Gtk.StringList.new([
+                t.everyHour, t.every6Hours, t.every12Hours, t.everyDay, t.everyWeek,
+            ]),
+        });
+        // Of a number not in the list, the next one that is.
+        const chosen = () => HOURS.findIndex(hours => hours >= settings.get_uint('update-hours'));
+        const sync = () => (row.selected = chosen());
+        sync();
+        settings.connect('changed::update-hours', sync);
+        row.connect('notify::selected', () => {
+            if (row.selected !== chosen())
+                settings.set_uint('update-hours', HOURS[row.selected]);
+        });
+        return row;
     }
 
     _colorRow(settings, title) {
