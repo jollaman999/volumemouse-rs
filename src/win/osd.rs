@@ -214,8 +214,9 @@ impl Osd {
         }
     }
 
-    pub fn under_cursor(&self) -> bool {
-        under_cursor(self.hwnd)
+    /// Whether the window is what is at `pt`; false while it is hidden.
+    pub fn is_at(&self, pt: POINT) -> bool {
+        unsafe { WindowFromPoint(pt) == self.hwnd }
     }
 }
 

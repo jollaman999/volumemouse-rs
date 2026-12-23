@@ -15,14 +15,11 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::{GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, Interface, Result};
 
-pub use crate::watch::Level;
 use crate::config::Settings;
-use crate::watch::{self, Watch};
 use crate::wheel::{self, Mute, ZeroMutes};
 
-/// Posted when another program changed the volume: the level's f32 bits
-/// in wParam; in lParam 1 for the mute and 2 for a device that is not in
-/// use, one of `Audio::aside`.
+/// Posted when another program changed the volume: in lParam 1 for the
+/// mute and 2 for a device that is not in use, one of `Audio::aside`.
 pub const WM_VOLUME: u32 = WM_APP + 2;
 
 /// Marks this program's own changes in the notifications.
@@ -38,14 +35,20 @@ pub struct Audio {
     aside: RefCell<Vec<Output>>,
 }
 
+/// The volume in whole percent and the mute.
+#[derive(Clone, Copy)]
+pub struct Level {
+    pub percent: u32,
+    pub muted: bool,
+}
+
 /// The output device in use, watched for changes by others.
 struct Output {
     id: Vec<u16>,
     volume: IAudioEndpointVolume,
-    watch: Watch,
     callback: &'static Callback,
-    /// When something else last took the mute off.
-    unmuted: Option<u32>,
+    /// Whether something else took the mute off since the last change here.
+    unmuted: bool,
 }
 
 impl Audio {
@@ -59,8 +62,8 @@ impl Audio {
             muted_by_zero: RefCell::default(),
             aside: RefCell::default(),
         };
-        // From now on, so the first wheel turn already knows the level
-        // before it. Without a device yet, the next use tries again.
+        // From now on, so that a mute taken off before the first change here
+        // is heard of. Without a device yet, the next use tries again.
         let _ = audio.with(|_| Ok(()));
         Ok(audio)
     }
@@ -74,9 +77,14 @@ impl Audio {
             let raw = device.GetId()?;
             let id = raw.as_wide().to_vec();
             CoTaskMemFree(Some(raw.0 as *const c_void));
+            // The audio service may have restarted.
+            if output.as_ref().is_some_and(|o| o.level().is_err()) {
+                output.take().inspect(|o| self.settle(o));
+                self.aside.borrow_mut().clear();
+            }
             if output.as_ref().is_none_or(|o| o.id != id) {
                 if let Some(o) = output.take() {
-                    self.settle(&o, None);
+                    self.settle(&o);
                 }
                 let o = self.open(id, &IN_USE)?;
                 if !o.level()?.muted {
@@ -136,33 +144,21 @@ impl Audio {
     }
 
     /// Drops the mark of a mute by reaching 0 when something else took that
-    /// mute off meanwhile. Windows answering the wheel turn at `turn` does
-    /// not count.
-    fn settle(&self, o: &Output, turn: Option<u32>) {
-        let answer = |at: u32| turn.is_some_and(|turn| watch::since(at, turn).is_some());
-        if o.unmuted.is_some_and(|at| !answer(at)) {
+    /// mute off meanwhile.
+    fn settle(&self, o: &Output) {
+        if o.unmuted {
             self.muted_by_zero.borrow_mut().set(&o.id, false);
         }
     }
 
-    /// Moves the volume `notches` of the settings' steps, up when positive,
-    /// for a wheel turn or a hotkey at `time`. The mute follows
-    /// [`wheel::next_mute`], and the maximum [`wheel::capped`]. `taskbar`
-    /// when the wheel turned there, where Windows may answer the same turn;
-    /// that is undone, also for a turn short of a whole notch.
-    pub fn step(&self, notches: i32, settings: &Settings, taskbar: bool, time: u32) -> Result<Level> {
+    /// Moves the volume `notches` of the settings' steps, up when positive.
+    /// The mute follows [`wheel::next_mute`], and the maximum
+    /// [`wheel::capped`].
+    pub fn step(&self, notches: i32, settings: &Settings) -> Result<Level> {
         self.with(|o| {
-            self.settle(o, taskbar.then_some(time));
-            o.unmuted = None;
-            let now = if taskbar {
-                o.watch.turn(time)
-            } else {
-                o.watch.release();
-                o.level()?
-            };
-            if notches == 0 {
-                return o.set(now);
-            }
+            self.settle(o);
+            o.unmuted = false;
+            let now = o.level()?;
             let to = wheel::percent(wheel::next_level(now.percent as f32 / 100.0, notches, settings.step));
             self.change(o, now, to, notches > 0, settings)
         })
@@ -172,9 +168,8 @@ impl Audio {
     /// [`Audio::step`].
     pub fn set(&self, percent: u32, settings: &Settings) -> Result<Level> {
         self.with(|o| {
-            self.settle(o, None);
-            o.unmuted = None;
-            o.watch.release();
+            self.settle(o);
+            o.unmuted = false;
             let now = o.level()?;
             let to = percent.min(100);
             self.change(o, now, to, to > now.percent, settings)
@@ -184,23 +179,19 @@ impl Audio {
     /// Mutes, or unmutes when muted.
     pub fn toggle_mute(&self) -> Result<Level> {
         self.with(|o| {
-            o.watch.release();
             let now = o.level()?;
             self.muted_by_zero.borrow_mut().set(&o.id, false);
-            o.unmuted = None;
+            o.unmuted = false;
             o.set(Level { muted: !now.muted, ..now })
         })
     }
 
-    /// Another program set `level` at `time`. Puts the volume back when
-    /// that was Windows answering a wheel turn.
-    pub fn heard(&self, level: Level, time: u32) {
-        if let Some(o) = self.output.borrow_mut().as_mut() {
-            if let Some(back) = o.watch.heard(level, time) {
-                let _ = o.set(back);
-            } else if !level.muted {
-                o.unmuted = Some(time);
-            }
+    /// Something else set the mute or the volume, and the mute is `muted`.
+    pub fn heard(&self, muted: bool) {
+        if let Some(o) = self.output.borrow_mut().as_mut()
+            && !muted
+        {
+            o.unmuted = true;
         }
     }
 
@@ -219,8 +210,7 @@ impl Output {
     /// `callback` hears of changes, [`IN_USE`] or [`ASIDE`].
     fn new(id: Vec<u16>, volume: IAudioEndpointVolume, callback: &'static Callback) -> Result<Self> {
         unsafe { volume.RegisterControlChangeNotify(&callback.interface())? };
-        let watch = Watch::new(level(&volume)?);
-        Ok(Self { id, volume, watch, callback, unmuted: None })
+        Ok(Self { id, volume, callback, unmuted: false })
     }
 
     fn level(&self) -> Result<Level> {
@@ -228,7 +218,7 @@ impl Output {
     }
 
     /// Sets what differs from `to`.
-    fn set(&mut self, to: Level) -> Result<Level> {
+    fn set(&self, to: Level) -> Result<Level> {
         let now = self.level()?;
         unsafe {
             // Muting first and unmuting last keeps a muted change silent.
@@ -242,7 +232,6 @@ impl Output {
                 self.volume.SetMute(false, &OURS)?;
             }
         }
-        self.watch.set(to);
         Ok(to)
     }
 }
@@ -300,13 +289,11 @@ unsafe extern "system" fn count(_: *mut c_void) -> u32 {
 /// Called on a thread of Core Audio, which must not be kept waiting.
 unsafe extern "system" fn on_notify(this: *mut c_void, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> HRESULT {
     // The struct is packed on some targets: copied out, not borrowed.
-    let (context, level, muted) =
-        unsafe { ((*data).guidEventContext, (*data).fMasterVolume, (*data).bMuted.as_bool()) };
+    let (context, muted) = unsafe { ((*data).guidEventContext, (*data).bMuted.as_bool()) };
     if context != OURS {
         let hwnd = HWND(NOTIFY.load(Ordering::Relaxed) as *mut c_void);
-        let wp = WPARAM(level.to_bits() as usize);
         let lp = LPARAM(muted as isize | unsafe { (*this.cast::<Callback>()).1 });
-        let _ = unsafe { PostMessageW(Some(hwnd), WM_VOLUME, wp, lp) };
+        let _ = unsafe { PostMessageW(Some(hwnd), WM_VOLUME, WPARAM(0), lp) };
     }
     S_OK
 }

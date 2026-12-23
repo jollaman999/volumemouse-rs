@@ -4,31 +4,37 @@
 //! Raw Input posts a copy of each mouse event to this window's queue and
 //! does not wait for it, unlike a WH_MOUSE_LL hook, which Windows calls
 //! before every other program sees the event. A wheel turn is therefore
-//! not swallowed: the taskbar also gets it.
+//! not swallowed: the taskbar also gets it. Only Windows' own speaker
+//! icon does something with it, and there [`speaker`] has a hook.
 
 mod audio;
 mod devices;
 mod hotkeys;
 mod osd;
 mod settings;
+mod speaker;
 mod taskbar;
 mod tray;
 
 use std::cell::{Cell, RefCell};
 
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::{
-    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
-    RIDEV_INPUTSINK, RIM_TYPEMOUSE, RegisterRawInputDevices,
+    GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, MOUSE_VIRTUAL_DESKTOP, RAWINPUT,
+    RAWINPUTDEVICE, RAWINPUTHEADER, RAWMOUSE, RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEMOUSE,
+    RegisterRawInputDevices,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageTime, GetMessageW,
-    MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage, RI_MOUSE_WHEEL, RegisterClassW,
-    RegisterWindowMessageW, TranslateMessage, WM_APP, WM_DESTROY, WM_HOTKEY, WM_INPUT, WM_LBUTTONUP,
-    WM_MBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessagePos, GetMessageTime,
+    GetMessageW, GetSystemMetrics, KillTimer, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage,
+    RI_MOUSE_WHEEL, RegisterClassW, RegisterWindowMessageW, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
+    SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetTimer, TranslateMessage,
+    WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_INPUT, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -37,8 +43,10 @@ use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use crate::config::{OsdStyle, Settings};
 use crate::outputs::{Output, Roles};
 use crate::text::{self, Text};
+use crate::turn::{Turn, Turns, WAIT_MS};
 use crate::ui::keys::Slot;
-use crate::wheel::{self, Accum};
+use crate::wheel::Accum;
+use speaker::Went;
 
 /// The text in the Windows display language.
 pub fn text() -> &'static Text {
@@ -57,6 +65,9 @@ const WM_LEND: u32 = WM_APP + 5;
 /// gives them.
 const WM_MISSING: u32 = WM_APP + 6;
 
+/// For [`App::turns_due`].
+const TURN_TIMER: usize = 5;
+
 const CLASS: PCWSTR = w!("volumemouse-rs");
 
 /// HID usage page and usage of a mouse.
@@ -68,6 +79,9 @@ struct App {
     accum: Accum,
     audio: Option<audio::Audio>,
     settings: Settings,
+    speaker: speaker::Speaker,
+    turns: Turns,
+    turn_timer: bool,
     tray: tray::Tray,
     osd: osd::Osd,
     hotkeys: hotkeys::Hotkeys,
@@ -171,6 +185,9 @@ fn start() -> Result<()> {
             accum: Accum::default(),
             audio: audio::Audio::new(hwnd).ok(),
             settings,
+            speaker: speaker::Speaker::new(hwnd),
+            turns: Turns::default(),
+            turn_timer: false,
             tray: tray::Tray::new(hwnd, WM_TRAY),
             osd: osd::Osd::new(instance)?,
             hotkeys: hotkeys::Hotkeys::new(hwnd),
@@ -187,11 +204,15 @@ fn start() -> Result<()> {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_INPUT => {
-            if let Some(delta) = unsafe { wheel_delta(lp) } {
-                with_app(|app| app.wheel(delta));
+            if let Some(event) = unsafe { mouse_event(lp) } {
+                with_app(|app| app.mouse(event));
             }
             // Lets Windows free the input's data.
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        speaker::WM_WHEEL => {
+            with_app(|app| app.seen());
+            LRESULT(0)
         }
         WM_TRAY => {
             let event = (lp.0 & 0xffff) as u32;
@@ -203,16 +224,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         audio::WM_VOLUME => {
-            let level = audio::Level {
-                percent: wheel::percent(f32::from_bits(wp.0 as u32)),
-                muted: lp.0 & 1 != 0,
-            };
-            let aside = lp.0 & 2 != 0;
+            let (muted, aside) = (lp.0 & 1 != 0, lp.0 & 2 != 0);
             with_app(|app| {
-                app.audio.as_ref().map(|a| {
-                    if aside { a.heard_aside() } else { a.heard(level, message_time()) }
-                })
+                app.audio.as_ref().map(|a| if aside { a.heard_aside() } else { a.heard(muted) })
             });
+            LRESULT(0)
+        }
+        WM_TIMER if [speaker::TIMER, speaker::LOOK].contains(&wp.0) => {
+            with_app(|app| app.speaker.look_at_cursor(wp.0, message_time()));
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TURN_TIMER => {
+            with_app(|app| app.turns_due());
             LRESULT(0)
         }
         WM_SETTINGS => {
@@ -243,8 +266,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
-            // A theme change may turn the taskbar light or dark.
-            with_app(|app| app.tray.refresh());
+            // A theme change may turn the taskbar light or dark, and other
+            // settings put one on every monitor.
+            with_app(|app| {
+                app.tray.refresh();
+                app.speaker.taskbars_changed();
+            });
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        WM_DISPLAYCHANGE => {
+            with_app(|app| app.speaker.taskbars_changed());
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_DESTROY => {
@@ -254,7 +285,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         _ => {
             if with_app(|app| app.taskbar_created == msg) == Some(true) {
-                with_app(|app| app.tray.add());
+                with_app(|app| {
+                    app.tray.add();
+                    app.speaker.taskbars_changed();
+                });
                 return LRESULT(0);
             }
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -267,9 +301,46 @@ fn message_time() -> u32 {
     unsafe { GetMessageTime() as u32 }
 }
 
-/// The wheel turn in a WM_INPUT, positive away from the user; None for
-/// any other input.
-unsafe fn wheel_delta(lp: LPARAM) -> Option<i32> {
+/// A mouse event from Raw Input.
+struct Mouse {
+    /// Where the cursor was before it, and is after it.
+    was: POINT,
+    pt: POINT,
+    /// Whether `pt` is only close: a relative movement, for which Raw Input
+    /// does not know the pointer speed.
+    about: bool,
+    /// Whether it came from no device, as when a program made it.
+    made: bool,
+    /// The wheel turn if it is one, positive away from the user.
+    turn: Option<i32>,
+}
+
+/// Where a mouse event left the cursor that was at `was` before it, and
+/// whether that is only close.
+fn moved(was: POINT, mouse: &RAWMOUSE) -> (POINT, bool) {
+    let (x, y) = (mouse.lLastX, mouse.lLastY);
+    let absolute = mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 != 0;
+    let to = if absolute {
+        let [left, top, width, height] = if mouse.usFlags.0 & MOUSE_VIRTUAL_DESKTOP.0 != 0 {
+            [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN]
+                .map(|m| unsafe { GetSystemMetrics(m) })
+        } else {
+            [0, 0, unsafe { GetSystemMetrics(SM_CXSCREEN) }, unsafe { GetSystemMetrics(SM_CYSCREEN) }]
+        };
+        let scale = |v: i32, size: i32| (i64::from(v) * i64::from(size) / 65536) as i32;
+        POINT { x: left + scale(x, width), y: top + scale(y, height) }
+    } else {
+        POINT { x: was.x + x, y: was.y + y }
+    };
+    let pt = speaker::monitor(to).map_or(was, |m| {
+        let (x, y) = m.nearest(to.x, to.y);
+        POINT { x, y }
+    });
+    (pt, !absolute && (x, y) != (0, 0))
+}
+
+/// The mouse event in a WM_INPUT, None for other input.
+unsafe fn mouse_event(lp: LPARAM) -> Option<Mouse> {
     let mut raw = RAWINPUT::default();
     let mut size = size_of::<RAWINPUT>() as u32;
     let got = unsafe {
@@ -284,11 +355,15 @@ unsafe fn wheel_delta(lp: LPARAM) -> Option<i32> {
     if got == u32::MAX || got == 0 || raw.header.dwType != RIM_TYPEMOUSE.0 {
         return None;
     }
-    let buttons = unsafe { raw.data.mouse.Anonymous.Anonymous };
-    if u32::from(buttons.usButtonFlags) & RI_MOUSE_WHEEL == 0 {
-        return None;
-    }
-    Some(i32::from(buttons.usButtonData as i16))
+    let mouse = unsafe { raw.data.mouse };
+    let buttons = unsafe { mouse.Anonymous.Anonymous };
+    let turned = u32::from(buttons.usButtonFlags) & RI_MOUSE_WHEEL != 0;
+    // The message is posted before the cursor moves, and one event may
+    // both move it and turn the wheel there.
+    let was = speaker::point(unsafe { GetMessagePos() });
+    let (pt, about) = moved(was, &mouse);
+    let made = raw.header.hDevice.is_invalid();
+    Some(Mouse { was, pt, about, made, turn: turned.then(|| i32::from(buttons.usButtonData as i16)) })
 }
 
 impl App {
@@ -305,10 +380,10 @@ impl App {
 
     /// Does what a hotkey asks for.
     fn run(&mut self, slot: Slot) {
-        let (settings, time) = (self.settings, message_time());
+        let settings = self.settings;
         let level = match slot {
-            Slot::Up => self.change(|audio| audio.step(1, &settings, false, time)),
-            Slot::Down => self.change(|audio| audio.step(-1, &settings, false, time)),
+            Slot::Up => self.change(|audio| audio.step(1, &settings)),
+            Slot::Down => self.change(|audio| audio.step(-1, &settings)),
             Slot::Mute => self.change(|audio| audio.toggle_mute()),
             Slot::MicMute => {
                 if let Ok(level) = devices::toggle_mic_mute() {
@@ -352,26 +427,106 @@ impl App {
         self.osd.message(&self.settings, bar, cursor, text);
     }
 
-    fn wheel(&mut self, delta: i32) {
+    /// Raw Input told of a mouse event. A turn the hook may see too waits
+    /// for what the hook tells.
+    fn mouse(&mut self, event: Mouse) {
+        let (time, pt) = (message_time(), event.pt);
+        self.turns.cursor_was(event.was.x, event.was.y);
+        self.speaker.mouse(pt, time, event.made);
+        let Some(delta) = event.turn else {
+            return;
+        };
+        let hooked = speaker::hooked();
+        let wait = hooked || event.about || speaker::near(pt);
+        let at = (!event.about).then_some((pt.x, pt.y));
+        let turn = Turn { time, delta, at, hooked, made: event.made };
+        if self.turns.raw(turn, unsafe { GetTickCount() }, wait) && !wait {
+            self.decide(&turn, pt);
+        }
+        self.wait_for_turns();
+    }
+
+    /// Counts a turn at `pt` that the hook did not tell of, or does not.
+    fn decide(&mut self, turn: &Turn, pt: POINT) {
+        let count = self.passed_counts(pt);
+        self.turns.settle(turn, count);
+        if count {
+            self.wheel(turn.delta, pt, false);
+        }
+    }
+
+    /// Whether a turn at `pt` counts that the hook did not keep. One on the
+    /// icon went to Windows, or to a window on top of it.
+    fn passed_counts(&self, pt: POINT) -> bool {
+        !speaker::covers(pt) || self.osd.is_at(pt)
+    }
+
+    /// The hook saw the wheel turn.
+    fn seen(&mut self) {
+        for turn in speaker::seen() {
+            let counts = match turn.went {
+                Went::Kept => true,
+                Went::ToIcon => false,
+                Went::On => self.passed_counts(turn.pt),
+            };
+            let at = Some((turn.pt.x, turn.pt.y));
+            let told = Turn { time: turn.time, delta: turn.delta, at, hooked: true, made: turn.made };
+            if self.turns.hook(told, unsafe { GetTickCount() }, counts) {
+                self.wheel(turn.delta, turn.pt, turn.went == Went::Kept);
+            }
+        }
+        self.wait_for_turns();
+    }
+
+    /// Has the turns the hook did not tell of in time.
+    fn turns_due(&mut self) {
+        if let Some(pt) = taskbar::cursor() {
+            self.turns.cursor_was(pt.x, pt.y);
+        }
+        let point = |turn: &Turn| turn.at.map_or(POINT::default(), |(x, y)| POINT { x, y });
+        while let Some(turn) = self.turns.due(unsafe { GetTickCount() }) {
+            self.decide(&turn, point(&turn));
+            if turn.hooked {
+                speaker::renew();
+            }
+        }
+        self.wait_for_turns();
+    }
+
+    fn wait_for_turns(&mut self) {
+        let waiting = self.turns.waiting();
+        if std::mem::replace(&mut self.turn_timer, waiting) == waiting {
+            return;
+        }
+        unsafe {
+            if waiting {
+                SetTimer(Some(self.hwnd), TURN_TIMER, WAIT_MS, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TURN_TIMER);
+            }
+        }
+    }
+
+    /// The wheel turned with the cursor at `pt`. `kept` when the hook kept
+    /// the turn from Windows: it counts whatever is there by now.
+    fn wheel(&mut self, delta: i32, pt: POINT, kept: bool) {
+        let bar = taskbar::at(pt).or_else(|| kept.then(|| taskbar::main().0));
         // Over the OSD the wheel works as it does over the taskbar.
-        let place = taskbar::under_cursor();
-        if place.is_none() && !self.osd.under_cursor() {
+        if bar.is_none() && !self.osd.is_at(pt) {
             self.accum.reset();
             return;
         }
         let notches = self.accum.feed(delta);
-        if notches == 0 && place.is_none() {
+        if notches == 0 {
             return;
         }
         let settings = self.settings;
-        let (taskbar, time) = (place.is_some(), message_time());
-        let level = self.change(|audio| audio.step(notches, &settings, taskbar, time));
-        let Some(level) = level.filter(|_| notches != 0) else {
+        let Some(level) = self.change(|audio| audio.step(notches, &settings)) else {
             return;
         };
-        match place {
-            Some((bar, cursor)) if self.settings.osd_style != OsdStyle::Off => {
-                self.osd.show(&self.settings, bar, cursor, level.percent, level.muted);
+        match bar {
+            Some(bar) if self.settings.osd_style != OsdStyle::Off => {
+                self.osd.show(&self.settings, bar, pt, level.percent, level.muted);
             }
             _ => self.osd.update(level.percent, level.muted),
         }
