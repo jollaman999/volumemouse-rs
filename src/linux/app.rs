@@ -88,8 +88,9 @@ pub fn run() {
     settings::exe();
     // One copy per user; a second start just leaves. Locked until the
     // process ends.
-    let replaces = std::env::args().any(|arg| arg == settings::REPLACE);
-    let patience = if replaces { REPLACED } else { Duration::ZERO };
+    let replaces = logic::replaces(std::env::args());
+    let patience = if replaces.is_some() { REPLACED } else { Duration::ZERO };
+    settings::take_over(replaces.unwrap_or_default());
     let Some(_lock) = settings::first_within("", patience) else {
         return;
     };

@@ -111,6 +111,18 @@ pub fn entries(file: &str) -> impl Iterator<Item = (&str, &str)> {
     file.lines().filter_map(|line| line.split_once('=')).map(|(name, value)| (name.trim(), value.trim()))
 }
 
+/// The argument of a program that takes the place of the one before it, in
+/// the same process. The children it has from that one follow.
+pub const REPLACE: &str = "--replace";
+
+/// These children, None for a program that takes no place.
+pub fn replaces(args: impl IntoIterator<Item = String>) -> Option<Vec<i32>> {
+    let mut args = args.into_iter().skip_while(|arg| arg != REPLACE);
+    args.next()?;
+    // Zero and less mean more than one process.
+    Some(args.filter_map(|arg| arg.parse().ok()).filter(|pid| *pid > 0).collect())
+}
+
 /// Such a file with the value of `name` being `value`.
 pub fn with_entry(file: &str, name: &str, value: &str) -> String {
     let others = entries(file).filter(|(n, _)| *n != name);
@@ -285,6 +297,16 @@ mod tests {
     fn settings_file() {
         let read: Vec<_> = entries("Step=5\n\n# HotUp\nHotUp = Ctrl+=\nHotDown=\n").collect();
         assert_eq!(read, [("Step", "5"), ("HotUp", "Ctrl+="), ("HotDown", "")]);
+    }
+
+    #[test]
+    fn a_program_that_replaces_one() {
+        let replaces = |args: &str| replaces(args.split(' ').map(str::to_string));
+        assert_eq!(replaces("volumemouse-rs"), None);
+        assert_eq!(replaces("volumemouse-rs 12"), None);
+        assert_eq!(replaces("volumemouse-rs --replace"), Some(vec![]));
+        assert_eq!(replaces("volumemouse-rs --replace 12 345"), Some(vec![12, 345]));
+        assert_eq!(replaces("volumemouse-rs --replace -1 0 x 4294967295 7"), Some(vec![7]));
     }
 
     #[test]

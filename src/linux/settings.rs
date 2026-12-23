@@ -11,6 +11,7 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -265,16 +266,36 @@ fn ask(request: Request) -> Option<String> {
     Some(line.trim_end_matches('\n').to_string())
 }
 
+/// The programs started here that may still run.
+static STARTED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+fn started() -> MutexGuard<'static, Vec<i32>> {
+    STARTED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Runs a program without waiting for it.
 pub fn start(mut command: Command) {
-    if let Ok(mut child) = command.spawn() {
-        // Its end is taken in, or it would stay in the list of processes.
-        std::thread::spawn(move || child.wait());
+    if let Ok(child) = command.spawn() {
+        take_over([child.id() as i32]);
     }
 }
 
-/// The argument of a program that takes the place of the one before it.
-pub const REPLACE: &str = "--replace";
+/// Takes in the end of these children, or they would stay in the list of
+/// processes. They may be those of the version before, which std cannot
+/// wait for.
+pub fn take_over(children: impl IntoIterator<Item = i32>) {
+    unsafe extern "C" {
+        fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    }
+    for child in children {
+        started().push(child);
+        std::thread::spawn(move || {
+            // Fails at once for what is no child.
+            unsafe { waitpid(child, std::ptr::null_mut(), 0) };
+            started().retain(|c| *c != child);
+        });
+    }
+}
 
 /// Goes on as the program in the file now, and returns only when that
 /// fails. It stays the same process: ended, it could take with it a new one
@@ -282,7 +303,10 @@ pub const REPLACE: &str = "--replace";
 /// open, the lock too, closes at that moment.
 pub fn restart() -> std::io::Error {
     match exe() {
-        Some(exe) => Command::new(exe).arg(REPLACE).exec(),
+        Some(exe) => {
+            let children = started().iter().map(ToString::to_string).collect::<Vec<_>>();
+            Command::new(exe).arg(logic::REPLACE).args(children).exec()
+        }
         None => std::io::ErrorKind::NotFound.into(),
     }
 }
