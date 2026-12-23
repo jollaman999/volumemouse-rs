@@ -108,9 +108,16 @@ pub fn show_error(mtm: MainThreadMarker, e: &str) {
 /// Shows `text` in front of the other programs: this one has no icon in the
 /// Dock to find it by. Whether the user chose `other`, a button next to OK.
 pub fn show(mtm: MainThreadMarker, text: &str, other: Option<&str>) -> bool {
-    // What takes its place needs macOS 14.
-    #[allow(deprecated)]
-    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    let app = NSApplication::sharedApplication(mtm);
+    let to_front = RcBlock::new(move |_: NonNull<NSTimer>| {
+        // What takes its place needs macOS 14.
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    });
+    // Once the message is there: macOS 15 leaves a program without a window
+    // behind the others.
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.3, false, &to_front) };
+    unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str("volumemouse-rs"));
     alert.setInformativeText(&NSString::from_str(text));
@@ -118,7 +125,12 @@ pub fn show(mtm: MainThreadMarker, text: &str, other: Option<&str>) -> bool {
         alert.addButtonWithTitle(&NSString::from_str("OK"));
         alert.addButtonWithTitle(&NSString::from_str(other));
     }
-    alert.runModal() == NSAlertSecondButtonReturn
+    let chosen = alert.runModal();
+    timer.invalidate();
+    // Gives the keyboard back to the program that had it.
+    app.hide(None);
+    app.unhideWithoutActivation();
+    chosen == NSAlertSecondButtonReturn
 }
 
 /// Has the main thread call [`updater::hear`]. From any thread.
