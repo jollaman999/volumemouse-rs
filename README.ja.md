@@ -104,6 +104,9 @@ volumemouse-rs がインターネットに接続するのはこのときだけ�
 
 ### GNOME
 
+GNOME では、通常のプログラムはトップバー上のホイールを受け取れず、音量ウィンドウの位置も決められません。
+そのため単独のプログラムではなく、GNOME Shell の中で動く拡張機能として提供します。
+
 ```sh
 gnome-extensions install --force volumemouse@jollaman999.github.io.shell-extension.zip
 ```

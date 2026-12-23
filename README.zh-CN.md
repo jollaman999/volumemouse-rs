@@ -90,6 +90,8 @@ volumemouse-rs 只为此访问互联网，除了包含自身版本号的请求�
 
 ### GNOME
 
+在 GNOME 上，普通程序无法接收顶栏上的滚轮，也无法决定音量窗口的位置。因此这里提供的不是独立程序，而是在 GNOME Shell 内运行的扩展。
+
 ```sh
 gnome-extensions install --force volumemouse@jollaman999.github.io.shell-extension.zip
 ```

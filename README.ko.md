@@ -100,6 +100,9 @@ volumemouse-rs 가 인터넷에 접속하는 것은 이때뿐이고, 버전이 �
 
 ### GNOME
 
+GNOME 에서는 일반 프로그램이 위쪽 막대 위의 휠을 받거나 볼륨 창의 자리를 정할 수 없습니다. 그래서
+단독 프로그램이 아니라 GNOME 화면 안에서 도는 확장으로 제공합니다.
+
 ```sh
 gnome-extensions install --force volumemouse@jollaman999.github.io.shell-extension.zip
 ```

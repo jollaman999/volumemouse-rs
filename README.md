@@ -121,6 +121,10 @@ when you click **Check now** or an update.
 
 ### GNOME
 
+On GNOME an ordinary program can neither get the wheel over the top bar nor
+choose where its volume window goes. So this is an extension, which runs inside
+GNOME Shell, and not a program of its own.
+
 ```sh
 gnome-extensions install --force volumemouse@jollaman999.github.io.shell-extension.zip
 ```
