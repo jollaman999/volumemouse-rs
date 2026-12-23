@@ -345,8 +345,11 @@ struct Window<'a> {
     lent_at: Option<f64>,
     /// The height of everything in the window.
     height: f32,
-    /// The screen the window was last fitted to, and when.
+    /// The screen the window was last fitted to, and since when, infinity
+    /// for a window yet to be let go.
     fitted: Option<(Screen, f64)>,
+    /// The size inside the window's frame, as last seen.
+    size: Option<egui::Vec2>,
     /// Where the window is, and since when.
     place: Option<(egui::Pos2, f64)>,
     updates: &'a RefCell<Updates>,
@@ -376,6 +379,7 @@ impl<'a> Window<'a> {
             lent_at: None,
             height,
             fitted: None,
+            size: None,
             place: None,
             updates,
             unasked: true,
@@ -390,6 +394,7 @@ impl<'a> Window<'a> {
     fn fit(&mut self, ctx: &egui::Context, screen: Screen, now: f64) {
         let (outer, inner) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
         let moving = self.moving(outer.map(|o| o.min), now);
+        self.sized(inner.map(|i| i.size()));
         let Some(first) = self.to_fit(screen, now, moving) else {
             return;
         };
@@ -398,8 +403,12 @@ impl<'a> Window<'a> {
             return;
         }
         let (size, place) = fitted(self.height, screen.area(), outer, inner, first);
-        if first || inner.is_none_or(|i| (i.height() - size.y).abs() > 1.0) {
+        if first || inner.is_none_or(|i| (i.size() - size).abs().max_elem() > 1.0) {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            // A window of the wrong size may count as on the wrong screen.
+            if !first {
+                return;
+            }
         }
         if let (Some(outer), Some(place)) = (outer, place)
             && (outer.min - place).length() > 1.0
@@ -414,6 +423,16 @@ impl<'a> Window<'a> {
             self.place = place.map(|p| (p, now));
         }
         self.host.button_down() || self.place.is_some_and(|(_, since)| now - since < STILL_AFTER)
+    }
+
+    /// Has the window fitted again once its size changes. Windows and winit
+    /// may leave it several times as large when it is dragged to a screen
+    /// with another scale.
+    fn sized(&mut self, size: Option<egui::Vec2>) {
+        if self.size != size {
+            self.size = size;
+            self.fitted = self.fitted.map(|(screen, _)| (screen, f64::INFINITY));
+        }
     }
 
     /// Whether the window is to be fitted to `screen`, and if so, whether
@@ -431,10 +450,10 @@ impl<'a> Window<'a> {
                 Some(false)
             }
             Some((_, since)) if now - since > SETTLED_AFTER => None,
-            Some(_) => {
-                if moving {
-                    self.fitted = Some((screen, now));
-                }
+            Some((_, since)) => {
+                // Not from now while it is held: it may not be drawn then.
+                let since = if moving { f64::INFINITY } else { since.min(now) };
+                self.fitted = Some((screen, since));
                 Some(false)
             }
         }
@@ -1337,13 +1356,21 @@ mod tests {
         }
         assert_eq!(w.to_fit(two, 9.5, false), Some(false));
         assert_eq!(w.fitted, Some((two, 9.5)));
-        // The time starts anew as long as it is held.
+        // The time starts anew once it is let go.
         assert_eq!(w.to_fit(two, 10.4, true), Some(false));
-        assert_eq!(w.to_fit(two, 11.3, false), Some(false));
-        assert_eq!(w.to_fit(two, 11.5, false), None);
+        assert_eq!(w.to_fit(two, 13.0, false), Some(false));
+        assert_eq!(w.to_fit(two, 13.9, false), Some(false));
+        assert_eq!(w.to_fit(two, 14.1, false), None);
         // And back before it was let go: nothing to do.
-        assert_eq!(w.to_fit(one, 12.0, true), Some(false));
-        assert_eq!(w.to_fit(two, 12.5, false), None);
+        assert_eq!(w.to_fit(one, 15.0, true), Some(false));
+        assert_eq!(w.to_fit(two, 15.5, false), None);
+        // Unless that made it larger, however long it was held.
+        w.sized(Some(vec2(1418.0, 1726.0)));
+        assert_eq!(w.to_fit(two, 20.0, true), Some(false));
+        assert_eq!(w.to_fit(two, 22.0, false), Some(false));
+        w.sized(Some(vec2(460.0, 602.0)));
+        assert_eq!(w.to_fit(two, 22.1, false), Some(false));
+        assert_eq!(w.to_fit(two, 23.2, false), None);
     }
 
     #[test]
