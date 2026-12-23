@@ -261,11 +261,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             } else if event == WM_MBUTTONUP {
                 with_app(|app| app.run(Slot::Mute));
             } else if event == NIN_BALLOONUSERCLICK {
-                with_app(|app| {
-                    if app.updates.clicked() {
-                        app.message(text(&app.settings).updating);
-                    }
-                });
+                let at = speaker::point(unsafe { GetMessagePos() });
+                if with_app(|app| app.tray.is_at(at)) == Some(true) {
+                    show_menu(hwnd);
+                } else {
+                    with_app(|app| {
+                        if app.updates.clicked() {
+                            app.message(text(&app.settings).updating);
+                        }
+                    });
+                }
             }
             LRESULT(0)
         }

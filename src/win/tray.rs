@@ -3,7 +3,8 @@
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW, ShellExecuteW, Shell_NotifyIconW,
+    NIM_MODIFY, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, ShellExecuteW, Shell_NotifyIconGetRect,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
@@ -99,7 +100,22 @@ impl Tray {
         }
     }
 
-    /// Shows a notification. A click on it comes as NIN_BALLOONUSERCLICK.
+    /// Whether `p`, a point on the screen, is on the icon.
+    pub fn is_at(&self, p: POINT) -> bool {
+        let d = self.data();
+        let id = NOTIFYICONIDENTIFIER {
+            cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: d.hWnd,
+            uID: d.uID,
+            ..Default::default()
+        };
+        unsafe { Shell_NotifyIconGetRect(&id) }.is_ok_and(|r| {
+            (r.left..r.right).contains(&p.x) && (r.top..r.bottom).contains(&p.y)
+        })
+    }
+
+    /// Shows a notification. A click on it comes as NIN_BALLOONUSERCLICK, and
+    /// so does, on Windows 10, any click on the icon while it is shown.
     pub fn notify(&self, title: &str, text: &str, warning: bool) {
         let mut d = self.data();
         d.uFlags |= NIF_INFO;
