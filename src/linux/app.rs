@@ -11,7 +11,7 @@ use x11rb::protocol::Event as X11Event;
 use super::audio::{Audio, Level};
 use super::draw::Painter;
 use super::hotkeys::Hotkeys;
-use super::logic::{self, HotkeyState};
+use super::logic::{self, Backlog, HotkeyState};
 use super::osd::Osd;
 use super::panel::{Panels, WHEEL_DOWN, WHEEL_UP};
 use super::settings::{self, Request};
@@ -41,6 +41,9 @@ struct App {
     tray: Option<Tray>,
     /// When to read what the menu shows, or to look for a sound server.
     look_at: Option<Instant>,
+    backlog: Backlog,
+    /// Whether the event being handled waited while the program was busy.
+    old: bool,
     /// Whether the program goes on.
     runs: bool,
 }
@@ -73,6 +76,7 @@ fn show_error(e: impl std::fmt::Display) {
 }
 
 pub fn run() {
+    settings::exe();
     // One copy per user; a second start just leaves. Locked until the
     // process ends.
     let Some(_lock) = settings::first("") else {
@@ -99,8 +103,18 @@ pub fn run() {
     let view = View { settings, starts: settings::starts_at_sign_in(), outputs: audio.outputs() };
     settings::listen(events.clone());
     let tray = Tray::new(view, events).inspect_err(|e| show_error(e)).ok();
-    let mut app =
-        App { accum: Accum::default(), audio, settings, lang, desktop, tray, look_at: None, runs: true };
+    let mut app = App {
+        accum: Accum::default(),
+        audio,
+        settings,
+        lang,
+        desktop,
+        tray,
+        look_at: None,
+        backlog: Backlog::default(),
+        old: false,
+        runs: true,
+    };
     app.follow();
     app.run(&received);
     if let Some(tray) = app.tray.take() {
@@ -231,7 +245,7 @@ impl Desktop {
         match self {
             Self::X11(s) => HotkeyState { taken: s.hotkeys.taken(), ..HotkeyState::default() },
             Self::Wayland { hotkeys: Portal::Ready(hotkeys), .. } => {
-                HotkeyState { works: true, taken: hotkeys.taken(), there: hotkeys.bound() }
+                HotkeyState { works: hotkeys.works(), taken: hotkeys.taken(), there: hotkeys.bound() }
             }
             Self::Wayland { hotkeys: Portal::Starting, .. } => HotkeyState::default(),
             Self::Wayland { hotkeys: Portal::Missing, .. } => {
@@ -246,7 +260,8 @@ impl Session {
         let x = X11::connect()?;
         x.watch_root()?;
         let osd = Osd::new(&x, Painter::new(fonts))?;
-        let mut panels = Panels::default();
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let mut panels = Panels::new(logic::draws_panels(&desktop));
         panels.look(&x);
         // One may just be starting.
         panels.changed(Instant::now());
@@ -271,12 +286,16 @@ impl App {
                     }
                 }
             };
-            if let Some(event) = event
-                && !waiting.front().is_some_and(|next| replaces(next, &event))
-            {
-                self.handle(event);
+            let begun = Instant::now();
+            if let Some(event) = event {
+                self.old = self.backlog.next_is_old();
+                if !waiting.front().is_some_and(|next| replaces(next, &event)) {
+                    self.handle(event);
+                }
             }
             self.due(Instant::now());
+            waiting.extend(received.try_iter());
+            self.backlog.handled(begun.elapsed(), waiting.len());
         }
     }
 
@@ -343,8 +362,9 @@ impl App {
                     WHEEL_DOWN => -NOTCH,
                     _ => return,
                 };
-                if let Some(bar) = s.panels.rect(&s.x, e.event) {
-                    self.wheel(units, Some((bar, (e.root_x.into(), e.root_y.into()))));
+                let cursor = (e.root_x.into(), e.root_y.into());
+                if let Some(bar) = s.panels.rect(&s.x, e.event, cursor) {
+                    self.wheel(units, Some((bar, cursor)));
                 }
             }
             X11Event::KeyPress(e) => {
@@ -366,9 +386,19 @@ impl App {
         }
     }
 
+    /// The whole notches of a turned wheel, none of one turned while the
+    /// program was busy.
+    fn notches(&mut self, units: i32) -> i32 {
+        if self.old {
+            self.accum.reset();
+            return 0;
+        }
+        self.accum.feed(units)
+    }
+
     /// The wheel turned over the panel at a place, or over the tray icon.
     fn wheel(&mut self, units: i32, at: Option<(Rect, (i32, i32))>) {
-        let notches = self.accum.feed(units);
+        let notches = self.notches(units);
         if notches == 0 {
             return;
         }
@@ -388,7 +418,7 @@ impl App {
         let level = match event {
             OsdEvent::Set(percent) => self.audio.set(percent, &self.settings),
             OsdEvent::ToggleMute => self.audio.toggle_mute(),
-            OsdEvent::Wheel(units) => match self.accum.feed(units) {
+            OsdEvent::Wheel(units) => match self.notches(units) {
                 0 => return,
                 notches => self.audio.step(notches, &self.settings),
             },
@@ -401,6 +431,8 @@ impl App {
     /// Does what a hotkey asks for.
     fn run_slot(&mut self, slot: Slot) {
         let level = match slot {
+            // Repeats of a key held down.
+            Slot::Up | Slot::Down if self.old => return,
             Slot::Up => self.audio.step(1, &self.settings),
             Slot::Down => self.audio.step(-1, &self.settings),
             Slot::Mute => self.audio.toggle_mute(),
@@ -408,9 +440,9 @@ impl App {
                 if let Some(level) = self.audio.toggle_microphone() {
                     let t = text(&self.settings);
                     self.message(if level.muted {
-                        format!("{}: {}", t.microphone, t.hot_mute)
+                        t.pair(t.microphone, t.hot_mute)
                     } else {
-                        format!("{}: {}%", t.microphone, level.percent)
+                        t.pair(t.microphone, format_args!("{}%", level.percent))
                     });
                 }
                 return;

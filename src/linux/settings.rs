@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -76,8 +77,14 @@ fn print(settings: &Settings) -> String {
 fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let new = path.with_extension(format!("{}.new", std::process::id()));
-    std::fs::write(&new, text)?;
-    std::fs::rename(&new, &path).inspect_err(|_| {
+    let write = || {
+        let mut file = File::create(&new)?;
+        file.write_all(text.as_bytes())?;
+        // On the disk first, or a crash could leave an empty file in place.
+        file.sync_all()?;
+        std::fs::rename(&new, &path)
+    };
+    write().inspect_err(|_| {
         let _ = std::fs::remove_file(&new);
     })
 }
@@ -86,14 +93,18 @@ fn autostart_file() -> Option<PathBuf> {
     Some(config_dir()?.join("autostart/volumemouse-rs.desktop"))
 }
 
-fn exe() -> Option<String> {
-    std::env::current_exe().ok()?.into_os_string().into_string().ok()
+/// Where the program is, as found out by the first call, which has to come
+/// at the start: once an update put a new file there, the system tells of
+/// the old one, which is gone.
+pub fn exe() -> Option<&'static Path> {
+    static EXE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    EXE.get_or_init(|| std::env::current_exe().ok()).as_deref()
 }
 
 /// Whether the desktop starts this very program at login.
 pub fn starts_at_sign_in() -> bool {
     let file = autostart_file().and_then(|path| std::fs::read_to_string(path).ok());
-    file.zip(exe()).is_some_and(|(file, exe)| logic::autostarts(&file, &exe))
+    file.zip(exe().and_then(Path::to_str)).is_some_and(|(file, exe)| logic::autostarts(&file, exe))
 }
 
 pub fn set_start_at_sign_in(on: bool) {
@@ -102,9 +113,9 @@ pub fn set_start_at_sign_in(on: bool) {
     };
     if !on {
         let _ = std::fs::remove_file(path);
-    } else if let (Some(exe), Some(dir)) = (exe(), path.parent()) {
+    } else if let (Some(exe), Some(dir)) = (exe().and_then(Path::to_str), path.parent()) {
         let _ = std::fs::create_dir_all(dir);
-        let _ = replace(&path, &logic::autostart(&exe));
+        let _ = replace(&path, &logic::autostart(exe));
     }
 }
 
@@ -208,7 +219,7 @@ pub fn start(mut command: Command) {
 
 /// Starts the settings window in a process of its own.
 pub fn start_window() {
-    if let Ok(exe) = std::env::current_exe() {
+    if let Some(exe) = exe() {
         let mut command = Command::new(exe);
         command.arg("--settings");
         start(command);
@@ -223,6 +234,7 @@ pub fn is_wayland() -> bool {
 /// Shows the settings window until it is closed, or brings the one already
 /// open to the front.
 pub fn window() {
+    exe();
     let x = if is_wayland() { None } else { X11::connect().ok() };
     let host = Linux { x, ..Linux::default() };
     // Held until the process ends.
@@ -403,6 +415,21 @@ mod tests {
         assert_eq!(parse(&print(&s)), s);
         assert_eq!(parse(""), Settings::default());
         assert_eq!(parse("Step=x\nHotUp=\n[more]\n"), Settings::default());
+    }
+
+    #[test]
+    fn a_failed_write_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("volumemouse-rs-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder/full")).unwrap();
+        let names = || std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+        // A folder with something in it cannot be replaced.
+        assert!(replace(&dir.join("folder"), "x").is_err());
+        assert_eq!(names(), ["folder"]);
+        replace(&dir.join("settings"), "a").unwrap();
+        replace(&dir.join("settings"), "b").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("settings")).unwrap(), "b");
+        assert_eq!(names().len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! The volume, the output devices and the microphone's mute through the
 //! PulseAudio protocol, which PipeWire speaks too.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -9,14 +10,24 @@ use std::time::{Duration, Instant};
 use libpulse_binding::callbacks::ListResult;
 use libpulse_binding::context::subscribe::InterestMaskSet;
 use libpulse_binding::context::{Context, FlagSet, State};
+use libpulse_binding::mainloop::api::Mainloop as MainloopApi;
+use libpulse_binding::mainloop::events::timer::TimeEvent;
 use libpulse_binding::mainloop::threaded::Mainloop;
 use libpulse_binding::operation::{self, Operation};
+use libpulse_binding::time::MonotonicTs;
 use libpulse_binding::volume::{ChannelVolumes, Volume};
 
 use super::{Event, logic};
 use crate::config::Settings;
 use crate::outputs::{Output, Outputs};
 use crate::wheel::{self, Mute, ZeroMutes};
+
+/// How long the program waits for a server to be reached, and for each
+/// answer of it: nothing else is done meanwhile.
+const REACHED: Duration = Duration::from_secs(1);
+const ANSWERED: Duration = Duration::from_millis(500);
+/// How long a server that did not do so is left alone.
+const PAUSE: Duration = Duration::from_secs(1);
 
 /// The volume in whole percent, above 100 when set so elsewhere, and the
 /// mute.
@@ -29,8 +40,13 @@ pub struct Level {
 pub struct Audio {
     events: Sender<Event>,
     server: Option<Server>,
+    /// When no server could be reached.
+    failed: Option<Instant>,
     /// The devices muted by reaching 0.
     muted_by_zero: ZeroMutes<String>,
+    /// The channels of each device when last above 0, where they have no
+    /// balance.
+    balance: HashMap<String, ChannelVolumes>,
     late: Late,
 }
 
@@ -59,28 +75,46 @@ fn volume(percent: u32) -> Volume {
     Volume(((u64::from(percent) * u64::from(Volume::NORMAL.0) + 50) / 100) as u32)
 }
 
+/// `now` with the loudest channel at `to`, and the others as they are to
+/// it. When all are at 0, as they were to it in `kept`.
+fn balanced(now: &ChannelVolumes, kept: Option<&ChannelVolumes>, to: Volume) -> Option<ChannelVolumes> {
+    let kept = kept.filter(|kept| now.max() == Volume::MUTED && kept.len() == now.len());
+    let mut volumes = *kept.unwrap_or(now);
+    volumes.scale(to)?;
+    Some(volumes)
+}
+
 impl Audio {
     /// The main thread gets [`Event::Audio`] when something changes.
     pub fn new(events: Sender<Event>) -> Self {
-        let mut audio =
-            Self { events, server: None, muted_by_zero: ZeroMutes::default(), late: Late::default() };
+        let mut audio = Self {
+            events,
+            server: None,
+            failed: None,
+            muted_by_zero: ZeroMutes::default(),
+            balance: HashMap::new(),
+            late: Late::default(),
+        };
         audio.connect();
         audio
     }
 
-    /// Whether there is a server, after trying to reach one.
+    /// Whether there is a server that answers, after trying to reach one.
     pub fn connect(&mut self) -> bool {
         if self.server.as_ref().is_none_or(|s| !s.is_good()) {
             // The old connection is ended before the new one is made.
             self.server = None;
+            if self.failed.is_some_and(|at| at.elapsed() < PAUSE) {
+                return false;
+            }
             self.server = Server::connect(self.events.clone());
+            self.failed = self.server.is_none().then(Instant::now);
         }
-        self.server.is_some()
+        self.server.as_ref().is_some_and(|s| !s.is_stuck())
     }
 
     fn server(&mut self) -> Option<&mut Server> {
-        self.connect();
-        self.server.as_mut()
+        if self.connect() { self.server.as_mut() } else { None }
     }
 
     /// The default output device. Looked up each time, so a change of
@@ -92,6 +126,9 @@ impl Audio {
         let level = self.late.read(&name, device.level(), Instant::now());
         if !level.muted {
             self.muted_by_zero.set(&name, false);
+        }
+        if level.percent > 0 && device.volumes.max() > Volume::MUTED {
+            self.balance.insert(name, device.volumes);
         }
         Some((device, level))
     }
@@ -137,9 +174,8 @@ impl Audio {
             server.mute_sink(&device.name, true)?;
         }
         if to.percent != now.percent {
-            // Keeps the balance between the channels.
-            let mut volumes = device.volumes;
-            volumes.scale(volume(to.percent))?;
+            let kept = self.balance.get(&device.name);
+            let volumes = balanced(&device.volumes, kept, volume(to.percent))?;
             server.set_sink_volumes(&device.name, &volumes)?;
         }
         if !to.muted && now.muted {
@@ -229,6 +265,34 @@ impl Late {
 struct Server {
     mainloop: Rc<RefCell<Mainloop>>,
     context: Option<Context>,
+    /// When it last did not answer in time.
+    stuck: Option<Instant>,
+}
+
+/// Ends a wait for the server, made and dropped with the lock held.
+struct Limit {
+    over: Rc<Cell<bool>>,
+    _timer: Option<TimeEvent<<Mainloop as MainloopApi>::MI>>,
+}
+
+impl Limit {
+    /// Wakes the waiting thread after `limit`.
+    fn new(mainloop: &Rc<RefCell<Mainloop>>, limit: Duration) -> Self {
+        let over = Rc::new(Cell::new(false));
+        let end: Box<dyn FnMut(_)> = Box::new({
+            let (over, signal) = (over.clone(), signal(mainloop));
+            move |_| {
+                over.set(true);
+                signal();
+            }
+        });
+        let _timer = mainloop.borrow_mut().new_timer_event_rt(MonotonicTs::now() + limit, end);
+        Self { over, _timer }
+    }
+
+    fn is_over(&self) -> bool {
+        self.over.get()
+    }
 }
 
 impl Server {
@@ -246,9 +310,12 @@ impl Server {
         context.connect(None, FlagSet::NOFLAGS, None).ok()?;
         mainloop.borrow_mut().lock();
         let started = mainloop.borrow_mut().start().is_ok();
-        let mut server = Self { mainloop, context: Some(context) };
+        let mut server = Self { mainloop, context: Some(context), stuck: None };
         if started {
-            while server.state().is_some_and(|s| !matches!(s, State::Ready | State::Failed | State::Terminated)) {
+            let limit = Limit::new(&server.mainloop, REACHED);
+            while !limit.is_over()
+                && server.state().is_some_and(|s| !matches!(s, State::Ready | State::Failed | State::Terminated))
+            {
                 server.mainloop.borrow_mut().wait();
             }
         }
@@ -275,21 +342,35 @@ impl Server {
         good
     }
 
+    fn is_stuck(&self) -> bool {
+        self.stuck.is_some_and(|at| at.elapsed() < PAUSE)
+    }
+
     /// Asks the server and waits until it answered, which it does by
-    /// putting something into the cell. None when it fails.
+    /// putting something into the cell. None when it fails or takes longer
+    /// than [`ANSWERED`], and for [`PAUSE`] after that.
     fn ask<T, C: ?Sized>(
         &mut self,
         ask: impl FnOnce(&mut Context, Rc<RefCell<Option<T>>>, Box<dyn Fn()>) -> Operation<C>,
     ) -> Option<T> {
+        if self.is_stuck() {
+            return None;
+        }
         self.mainloop.borrow_mut().lock();
         let answer = Rc::new(RefCell::new(None));
         let signal = signal(&self.mainloop);
         if let Some(context) = self.context.as_mut().filter(|c| c.get_state() == State::Ready) {
-            let operation = ask(context, answer.clone(), Box::new(signal));
-            while operation.get_state() == operation::State::Running
+            let mut operation = ask(context, answer.clone(), Box::new(signal));
+            let limit = Limit::new(&self.mainloop, ANSWERED);
+            while !limit.is_over()
+                && operation.get_state() == operation::State::Running
                 && self.context.as_ref().is_some_and(|c| c.get_state() == State::Ready)
             {
                 self.mainloop.borrow_mut().wait();
+            }
+            if operation.get_state() == operation::State::Running {
+                operation.cancel();
+                self.stuck = Some(Instant::now());
             }
         }
         let got = answer.borrow_mut().take();
@@ -447,6 +528,30 @@ mod tests {
             assert_eq!(percent(volume(p)), p);
         }
         assert_eq!(volume(100), Volume::NORMAL);
+    }
+
+    #[test]
+    fn the_balance_outlasts_0() {
+        let channels = |values: &[u32]| {
+            let mut volumes = ChannelVolumes::default();
+            volumes.set(values.len() as u8, Volume::MUTED);
+            for (channel, &p) in volumes.get_mut().iter_mut().zip(values) {
+                *channel = volume(p);
+            }
+            volumes
+        };
+        let scaled = |now: &[u32], kept: Option<&[u32]>, to| {
+            let volumes = balanced(&channels(now), kept.map(channels).as_ref(), volume(to)).unwrap();
+            volumes.get().iter().map(|&v| percent(v)).collect::<Vec<_>>()
+        };
+        assert_eq!(scaled(&[40, 20], None, 60), [60, 30]);
+        assert_eq!(scaled(&[40, 20], Some(&[10, 40]), 60), [60, 30]);
+        assert_eq!(scaled(&[40, 20], None, 0), [0, 0]);
+        assert_eq!(scaled(&[0, 0], Some(&[40, 20]), 60), [60, 30]);
+        assert_eq!(scaled(&[0, 0], Some(&[0, 20]), 60), [0, 60]);
+        // Nothing known, or the device has other channels by now.
+        assert_eq!(scaled(&[0, 0], None, 60), [60, 60]);
+        assert_eq!(scaled(&[0, 0], Some(&[40]), 60), [60, 60]);
     }
 
     #[test]

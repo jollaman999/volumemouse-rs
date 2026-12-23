@@ -30,6 +30,8 @@ const REQUEST: &str = "org.freedesktop.portal.Request";
 const SESSION: &str = "org.freedesktop.portal.Session";
 /// The keys of a hotkey in what the desktop tells about it.
 const KEYS: &str = "trigger_description";
+/// The answer to a request that the user turned down.
+const CANCELLED: u32 = 1;
 /// The name the desktop keeps the hotkeys under: that of the .desktop file.
 pub const APP_ID: &str = "volumemouse-rs";
 /// The portal is started when first asked, which takes a while.
@@ -62,6 +64,8 @@ enum Told {
 /// How the hotkeys stand, for the settings window.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Bound {
+    /// The desktop gives none at all, whatever is asked for.
+    failed: bool,
     taken: [bool; COUNT],
     keys: [Option<String>; COUNT],
 }
@@ -110,6 +114,7 @@ impl Hotkeys {
             made: 0,
             owner: sender(&version),
             again: None,
+            lost: None,
             lent: None,
             held: None,
         };
@@ -145,7 +150,14 @@ impl Hotkeys {
         let _ = self.tell.send(Told::Lend(on));
     }
 
-    /// The hotkeys the desktop did not give, by place in [`Slot::ALL`].
+    /// Whether the desktop gives hotkeys, as far as is known: also while it
+    /// is asked, and while a portal that went away may come back.
+    pub fn works(&self) -> bool {
+        !self.bound.lock().unwrap().failed
+    }
+
+    /// The hotkeys the desktop did not give while it gave others or could
+    /// have, by place in [`Slot::ALL`].
     pub fn taken(&self) -> [bool; COUNT] {
         self.bound.lock().unwrap().taken
     }
@@ -190,6 +202,8 @@ struct Worker {
     owner: String,
     /// When to ask a portal that went away again.
     again: Option<Instant>,
+    /// When a portal that went away while it was asked counts as failed.
+    lost: Option<Instant>,
     /// Until when the hotkeys do nothing.
     lent: Option<Instant>,
     held: Option<Holding>,
@@ -200,14 +214,15 @@ impl Worker {
     fn run(mut self, told: &Receiver<Told>) {
         loop {
             let repeat = self.held.as_ref().map(|h| h.again);
-            let next = match [repeat, self.again].into_iter().flatten().min() {
+            let next = match [repeat, self.again, self.lost].into_iter().flatten().min() {
                 Some(at) => told.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None => told.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match next {
                 Ok(Told::Follow(wanted, lang)) => {
                     self.lang = lang;
-                    if wanted != self.wanted {
+                    // Once it failed, any change of the settings tries again.
+                    if wanted != self.wanted || self.bound.lock().unwrap().failed {
                         let had = self.wanted.iter().any(Option::is_some);
                         self.wanted = wanted;
                         self.start_over(had);
@@ -223,6 +238,10 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) if self.again.is_some_and(|at| at <= Instant::now()) => {
                     self.start_over(false);
                 }
+                Err(RecvTimeoutError::Timeout) if self.lost.is_some_and(|at| at <= Instant::now()) => {
+                    self.lost = None;
+                    self.failed();
+                }
                 Err(RecvTimeoutError::Timeout) => self.repeat(),
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -235,6 +254,7 @@ impl Worker {
     fn start_over(&mut self, had: bool) {
         self.held = None;
         self.again = None;
+        self.lost = None;
         match std::mem::replace(&mut self.step, Step::Idle) {
             Step::Idle => {}
             Step::Opening(request) => self.close(&request, REQUEST),
@@ -271,7 +291,7 @@ impl Worker {
         }
         match self.asked(reply) {
             Some(request) => self.step = Step::Opening(request),
-            None => self.refused(),
+            None => self.failed(),
         }
     }
 
@@ -337,7 +357,7 @@ impl Worker {
             Some(request) => self.step = Step::Binding { session, request },
             None => {
                 self.close(&session, SESSION);
-                self.refused();
+                self.failed();
             }
         }
     }
@@ -389,7 +409,7 @@ impl Worker {
             }
             "Closed" if self.is_ours(path) => {
                 self.step = Step::Idle;
-                self.refused();
+                self.failed();
             }
             _ => {}
         }
@@ -409,7 +429,7 @@ impl Worker {
             // Most often it is back in a moment, too soon to tell the user.
             _ if had => self.again = Some(Instant::now() + GONE),
             // It may have ended over what was asked: not again by itself.
-            _ => self.refused(),
+            _ => self.lost = Some(Instant::now() + GONE),
         }
     }
 
@@ -428,7 +448,7 @@ impl Worker {
                 });
                 match session.filter(|_| code == 0) {
                     Some(session) => self.list(session),
-                    None => self.refused(),
+                    None => self.failed(),
                 }
             }
             Step::Listing { session, request } if request.as_str() == path.as_str() => {
@@ -448,7 +468,10 @@ impl Worker {
                     }
                     None => {
                         self.close(&session, SESSION);
-                        self.refused();
+                        // The user said no, which is no fault to tell of.
+                        if code != CANCELLED {
+                            self.failed();
+                        }
                     }
                 }
             }
@@ -456,10 +479,10 @@ impl Worker {
         }
     }
 
-    /// None of the hotkeys was given.
-    fn refused(&mut self) {
+    /// None of the hotkeys was given, and not for what they are.
+    fn failed(&mut self) {
         self.held = None;
-        self.note(bound(&self.wanted, &Vec::new()));
+        self.note(none(&self.wanted));
     }
 
     fn note(&self, now: Bound) {
@@ -592,6 +615,12 @@ fn bound(wanted: &Wanted, given: &Given) -> Bound {
     now
 }
 
+/// How the hotkeys stand when the desktop gives none. Without any wanted,
+/// that is no failure.
+fn none(wanted: &Wanted) -> Bound {
+    Bound { failed: wanted.iter().any(Option::is_some), ..Bound::default() }
+}
+
 /// A hotkey as the XDG shortcuts specification writes it: modifiers and
 /// the name of a keysym.
 fn trigger(hotkey: Hotkey) -> String {
@@ -715,5 +744,13 @@ mod tests {
         assert_eq!(now.keys[0].as_deref(), Some("Meta+F1"));
         assert_eq!(now.keys[1..], [None, None, None, None]);
         assert_eq!(bound(&wanted, &Vec::new()).taken, [true, true, false, true, false]);
+        assert!(!now.failed);
+    }
+
+    #[test]
+    fn a_portal_that_fails_is_no_other_program() {
+        let wanted = [Some(hotkey("F1")), None, None, None, None];
+        assert_eq!(none(&wanted), Bound { failed: true, ..Bound::default() });
+        assert_eq!(none(&[None; COUNT]), Bound::default());
     }
 }

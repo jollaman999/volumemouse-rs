@@ -1,5 +1,7 @@
 //! What the Linux program works out. Pure logic, tested on any OS.
 
+use std::time::Duration;
+
 use crate::ui::keys::Slot;
 use crate::wheel::NOTCH;
 
@@ -7,6 +9,13 @@ use crate::wheel::NOTCH;
 pub fn is_gnome_shell(desktop: &str) -> bool {
     let has = |name: &str| desktop.split(':').any(|d| d.eq_ignore_ascii_case(name));
     has("GNOME") && !["Budgie", "GNOME-Flashback", "Unity"].into_iter().any(has)
+}
+
+/// Whether the desktop's shell draws the panels into a window over the whole
+/// screen, instead of having one for each.
+pub fn draws_panels(desktop: &str) -> bool {
+    let cinnamon = |d: &str| ["X-Cinnamon", "Cinnamon"].iter().any(|c| d.eq_ignore_ascii_case(c));
+    desktop.split(':').any(cinnamon)
 }
 
 /// Whether the session is a Wayland one, where DISPLAY is Xwayland's.
@@ -21,12 +30,71 @@ pub fn stepped(now: u32, notches: i32, step: u32) -> u32 {
     to.clamp(0, i64::from(now.max(100))) as u32
 }
 
-/// The scroll of a tray icon as wheel units, up above 0. Qt's panels send
-/// wheel units; others a small number for a notch, down above 0.
-pub fn scroll_units(delta: i32) -> i32 {
-    /// Below a touchpad's smallest movement in wheel units.
-    const SMALL: i32 = 10;
-    if delta.abs() <= SMALL { -delta.signum() * NOTCH } else { delta }
+/// What a desktop's panel counts the scroll of a tray icon in, which the
+/// protocol leaves open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollUnit {
+    /// Wheel units, up above 0. A touchpad sends small ones.
+    Wheel,
+    /// Notches, down above 0: waybar and swaybar.
+    Notch,
+    Unknown,
+}
+
+impl ScrollUnit {
+    /// The unit by XDG_CURRENT_DESKTOP.
+    pub fn of(desktop: &str) -> Self {
+        let has = |names: &[&str]| {
+            desktop.split(':').any(|d| names.iter().any(|n| d.eq_ignore_ascii_case(n)))
+        };
+        if has(&["KDE", "LXQt"]) {
+            Self::Wheel
+        } else if has(&["sway", "Hyprland", "river", "niri", "labwc", "Wayfire", "wlroots"]) {
+            Self::Notch
+        } else {
+            Self::Unknown
+        }
+    }
+
+    /// `delta` as wheel units, up above 0. In doubt it is the smaller move.
+    pub fn units(self, delta: i32) -> i32 {
+        let notch = -delta.signum() * NOTCH;
+        match self {
+            Self::Wheel => delta,
+            // Another panel than the desktop's usual one, with a wheel.
+            _ if delta % NOTCH == 0 => delta,
+            Self::Notch => notch,
+            Self::Unknown if matches!(delta, -1 | 1) => notch,
+            Self::Unknown => delta,
+        }
+    }
+}
+
+/// Handling an event for this long kept the others waiting.
+const STALL: Duration = Duration::from_millis(250);
+
+/// Which waiting events came while the program was busy. A wheel turned
+/// then, without anything to see, is not to change the volume all at once
+/// afterwards.
+#[derive(Default)]
+pub struct Backlog {
+    old: usize,
+}
+
+impl Backlog {
+    /// Handling an event took `took`, and `waiting` are there now.
+    pub fn handled(&mut self, took: Duration, waiting: usize) {
+        if took >= STALL {
+            self.old = waiting;
+        }
+    }
+
+    /// Whether the event taken next is such a one.
+    pub fn next_is_old(&mut self) -> bool {
+        let old = self.old > 0;
+        self.old = self.old.saturating_sub(1);
+        old
+    }
 }
 
 /// The values of a settings file by name, one "name=value" a line.
@@ -127,6 +195,8 @@ mod tests {
         for other in ["", "XFCE", "KDE", "X-Cinnamon", "MATE", "sway", "Budgie:GNOME", "GNOME-Flashback:GNOME"] {
             assert!(!is_gnome_shell(other), "{other}");
         }
+        assert!(draws_panels("X-Cinnamon") && draws_panels("Cinnamon"));
+        assert!(!draws_panels("") && !draws_panels("XFCE") && !draws_panels("MATE"));
         assert!(is_wayland(Some("wayland"), Some("wayland-0")));
         assert!(is_wayland(None, Some("wayland-1")));
         assert!(is_wayland(Some("tty"), Some("wayland-1")));
@@ -149,9 +219,41 @@ mod tests {
 
     #[test]
     fn scrolls() {
-        for (delta, units) in [(120, 120), (-120, -120), (-1, 120), (1, -120), (3, -120), (0, 0), (15, 15), (-240, -240)] {
-            assert_eq!(scroll_units(delta), units);
+        use ScrollUnit::{Notch, Unknown, Wheel};
+        for (desktop, unit) in [
+            ("KDE", Wheel),
+            ("LXQt", Wheel),
+            ("sway", Notch),
+            ("labwc:wlroots", Notch),
+            ("X-Cinnamon", Unknown),
+            ("", Unknown),
+        ] {
+            assert_eq!(ScrollUnit::of(desktop), unit, "{desktop}");
         }
+        for unit in [Wheel, Notch, Unknown] {
+            for delta in [0, 120, -120, -240] {
+                assert_eq!(unit.units(delta), delta, "{unit:?}");
+            }
+        }
+        // A touchpad's small moves are no notches.
+        for delta in [1, -3, 15] {
+            assert_eq!(Wheel.units(delta), delta);
+        }
+        assert_eq!([-1, 1, 3, -15].map(|d| Notch.units(d)), [120, -120, -120, 120]);
+        assert_eq!([-1, 1, 3, -15].map(|d| Unknown.units(d)), [120, -120, 3, -15]);
+    }
+
+    #[test]
+    fn events_from_a_stall_are_old() {
+        let mut backlog = Backlog::default();
+        backlog.handled(Duration::from_millis(20), 5);
+        assert!(!backlog.next_is_old());
+        backlog.handled(Duration::from_millis(500), 2);
+        assert!(backlog.next_is_old());
+        // Quick again, which makes the last one no newer.
+        backlog.handled(Duration::from_millis(1), 4);
+        assert!(backlog.next_is_old());
+        assert!(!backlog.next_is_old());
     }
 
     #[test]

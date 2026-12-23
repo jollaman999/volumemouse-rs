@@ -6,7 +6,8 @@ use std::sync::mpsc::Sender;
 use ksni::blocking::TrayMethods;
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem, SubMenu};
 
-use super::{Event, logic, text};
+use super::logic::ScrollUnit;
+use super::{Event, text};
 use crate::config::{self, OsdStyle, Settings};
 use crate::icon;
 use crate::outputs::Outputs;
@@ -41,6 +42,7 @@ pub struct View {
 
 struct Item {
     view: View,
+    scroll_unit: ScrollUnit,
     events: Sender<Event>,
 }
 
@@ -78,7 +80,7 @@ impl ksni::Tray for Item {
 
     fn scroll(&mut self, delta: i32, orientation: ksni::Orientation) {
         if orientation == ksni::Orientation::Vertical {
-            self.send(Event::TrayWheel(logic::scroll_units(delta)));
+            self.send(Event::TrayWheel(self.scroll_unit.units(delta)));
         }
     }
 
@@ -156,7 +158,8 @@ impl Tray {
     /// Shows the icon, or, while there is no tray yet, as soon as there is
     /// one. Fails without a session bus.
     pub fn new(view: View, events: Sender<Event>) -> Result<Self, String> {
-        let item = Item { view, events }.assume_sni_available(true);
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let item = Item { view, scroll_unit: ScrollUnit::of(&desktop), events }.assume_sni_available(true);
         item.spawn().map(Self).map_err(|e| e.to_string())
     }
 
