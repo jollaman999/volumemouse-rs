@@ -501,6 +501,12 @@ fn scaled(layout: &Layout, size: i32, scale: u32) -> Layout {
     let px = |v: i32| (v * scale as i32 + SCALE_ONE as i32 / 2) / SCALE_ONE as i32;
     let mut l = Layout::new(layout.shape, px(size));
     (l.width, l.height) = (px(layout.width), px(layout.height));
+    if l.text.top == 0 {
+        l.text.bottom = l.height;
+    }
+    if l.text.left == 0 {
+        l.text.right = l.width;
+    }
     l
 }
 

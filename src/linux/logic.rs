@@ -102,6 +102,12 @@ pub fn entries(file: &str) -> impl Iterator<Item = (&str, &str)> {
     file.lines().filter_map(|line| line.split_once('=')).map(|(name, value)| (name.trim(), value.trim()))
 }
 
+/// Such a file with the value of `name` being `value`.
+pub fn with_entry(file: &str, name: &str, value: &str) -> String {
+    let others = entries(file).filter(|(n, _)| *n != name);
+    others.chain([(name, value)]).map(|(n, v)| format!("{n}={v}\n")).collect()
+}
+
 /// `path` as an argument in the Exec line of a .desktop file.
 pub fn exec_argument(path: &str) -> String {
     let mut quoted = String::from("\"");
@@ -260,6 +266,13 @@ mod tests {
     fn settings_file() {
         let read: Vec<_> = entries("Step=5\n\n# HotUp\nHotUp = Ctrl+=\nHotDown=\n").collect();
         assert_eq!(read, [("Step", "5"), ("HotUp", "Ctrl+="), ("HotDown", "")]);
+    }
+
+    #[test]
+    fn an_entry_is_put_in() {
+        assert_eq!(with_entry("", "A", "1"), "A=1\n");
+        assert_eq!(with_entry("A=1\nB=2\n", "A", "3"), "B=2\nA=3\n");
+        assert_eq!(with_entry("A=1\nA=2\n", "B", "3"), "A=1\nA=2\nB=3\n");
     }
 
     #[test]

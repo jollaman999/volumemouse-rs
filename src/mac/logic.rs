@@ -1,6 +1,7 @@
 //! What the macOS program works out. Pure logic, tested on any OS.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use crate::wheel::NOTCH;
 
@@ -190,6 +191,54 @@ impl Typed {
                 None => code == Some(pressed),
             }
         })
+    }
+}
+
+/// The new version as the menu offers it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update<R> {
+    None,
+    Ready(R),
+    Installing(R),
+}
+
+impl<R: Clone> Update<R> {
+    pub fn found(&mut self, release: R) {
+        if !matches!(self, Self::Installing(_)) {
+            *self = Self::Ready(release);
+        }
+    }
+
+    /// The version to install now, None while that goes on already.
+    pub fn begin(&mut self) -> Option<R> {
+        let Self::Ready(release) = self else {
+            return None;
+        };
+        let release = release.clone();
+        *self = Self::Installing(release.clone());
+        Some(release)
+    }
+
+    /// Offers it again.
+    pub fn failed(&mut self) {
+        if let Self::Installing(release) = self {
+            *self = Self::Ready(release.clone());
+        }
+    }
+}
+
+/// Tries `done` until it is true, at least once and for as long as `limit`.
+/// Whether it came true.
+pub fn within(limit: Duration, pause: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    loop {
+        if done() {
+            return true;
+        }
+        if start.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(pause);
     }
 }
 
@@ -430,14 +479,41 @@ mod tests {
     #[test]
     fn a_key_keeps_the_modifiers_it_was_pressed_with() {
         let mut t = Typed::default();
-        assert_eq!(look(&mut t), []);
+        assert!(look(&mut t).is_empty());
         t.press(0x55, [false, true, true, false]);
         t.press(0x55, [true, false, false, true]);
         assert_eq!(look(&mut t), [0x11, 0x12, 0x55]);
-        assert_eq!(look(&mut t), []);
+        assert!(look(&mut t).is_empty());
         assert_eq!(look(&mut t), [0x10, 0x55, 0x5b]);
-        assert_eq!(look(&mut t), []);
-        assert_eq!(look(&mut t), []);
+        assert!(look(&mut t).is_empty());
+        assert!(look(&mut t).is_empty());
+    }
+
+    #[test]
+    fn an_update_is_installed_once_at_a_time() {
+        let mut u = Update::None;
+        assert_eq!(u.begin(), None);
+        u.found("0.3.1");
+        u.found("0.3.2");
+        assert_eq!(u.begin(), Some("0.3.2"));
+        assert_eq!(u.begin(), None);
+        u.found("0.3.3");
+        assert_eq!(u, Update::Installing("0.3.2"));
+        u.failed();
+        assert_eq!(u.begin(), Some("0.3.2"));
+    }
+
+    #[test]
+    fn waits_only_as_long_as_told() {
+        let mut tries = 0;
+        let mut third = || {
+            tries += 1;
+            tries == 3
+        };
+        assert!(!within(Duration::ZERO, Duration::ZERO, &mut third));
+        assert!(within(Duration::from_secs(60), Duration::ZERO, &mut third));
+        assert_eq!(tries, 3);
+        assert!(!within(Duration::from_millis(5), Duration::from_millis(1), || false));
     }
 
     #[test]

@@ -715,7 +715,7 @@ mod tests {
     #[test]
     fn names_of_what_is_wanted() {
         let wanted = [Some(hotkey("F1")), Some(hotkey("F2")), None, None, None];
-        let named = |slot, key| id(slot, hotkey(key));
+        let named = |slot, key: &str| id(slot, hotkey(key));
         assert_eq!(slot(&wanted, &named(Slot::Up, "F1")), Some(Slot::Up));
         assert_eq!(slot(&wanted, &named(Slot::Down, "F2")), Some(Slot::Down));
         // The one from before the setting changed, and one taken out.

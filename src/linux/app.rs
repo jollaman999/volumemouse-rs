@@ -2,7 +2,6 @@
 //! what comes from the settings window.
 
 use std::collections::VecDeque;
-use std::process::Command;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -12,10 +11,11 @@ use super::audio::{Audio, Level};
 use super::draw::Painter;
 use super::hotkeys::Hotkeys;
 use super::logic::{self, Backlog, HotkeyState};
+use super::notice::{Button, Notice};
 use super::osd::Osd;
 use super::panel::{Panels, WHEEL_DOWN, WHEEL_UP};
 use super::settings::{self, Request};
-use super::tray::{Choice, Tray, View};
+use super::tray::{Choice, Offer, Tray, View};
 use super::x11::{self, X11};
 use super::{Event, OsdEvent, fonts, language, portal, text, wayland};
 use crate::config::Settings;
@@ -23,6 +23,7 @@ use crate::lang::Lang;
 use crate::osd_layout::{Content, Rect};
 use crate::ui::FontFile;
 use crate::ui::keys::Slot;
+use crate::update::{self, Release, Watch};
 use crate::wheel::{Accum, NOTCH};
 
 /// How long after the sound server went away it is tried again.
@@ -31,7 +32,15 @@ const RETRY: Duration = Duration::from_secs(5);
 /// a turn of the wheel makes many.
 const SETTLE: Duration = Duration::from_millis(300);
 
+/// How long a program that takes the place of another waits for its end.
+const REPLACED: Duration = Duration::from_secs(10);
+
 struct App {
+    events: Sender<Event>,
+    updates: Watch,
+    /// The new version found, and whether it is being installed.
+    found: Option<Release>,
+    installing: bool,
     accum: Accum,
     audio: Audio,
     settings: Settings,
@@ -79,7 +88,9 @@ pub fn run() {
     settings::exe();
     // One copy per user; a second start just leaves. Locked until the
     // process ends.
-    let Some(_lock) = settings::first("") else {
+    let replaces = std::env::args().any(|arg| arg == settings::REPLACE);
+    let patience = if replaces { REPLACED } else { Duration::ZERO };
+    let Some(_lock) = settings::first_within("", patience) else {
         return;
     };
     let settings = settings::load();
@@ -87,9 +98,10 @@ pub fn run() {
     if logic::is_gnome_shell(&desktop) {
         let message = text(&settings).use_extension;
         show_error(message);
-        notify(message);
+        Notice { title: "volumemouse-rs".into(), body: message.into(), button: None }.show_now();
         return;
     }
+    update::clean_old();
     let (events, received) = channel();
     let lang = language(&settings);
     let desktop = match Desktop::new(&events, &fonts::files(lang)) {
@@ -100,10 +112,20 @@ pub fn run() {
         }
     };
     let mut audio = Audio::new(events.clone());
-    let view = View { settings, starts: settings::starts_at_sign_in(), outputs: audio.outputs() };
+    let view = View { settings, starts: settings::starts_at_sign_in(), outputs: audio.outputs(), offer: Offer::None };
     settings::listen(events.clone());
-    let tray = Tray::new(view, events).inspect_err(|e| show_error(e)).ok();
+    let updates = Watch::start(settings::Updates, {
+        let events = events.clone();
+        move |event| {
+            let _ = events.send(Event::Update(event));
+        }
+    });
+    let tray = Tray::new(view, events.clone()).inspect_err(|e| show_error(e)).ok();
     let mut app = App {
+        events,
+        updates,
+        found: None,
+        installing: false,
         accum: Accum::default(),
         audio,
         settings,
@@ -120,24 +142,6 @@ pub fn run() {
     if let Some(tray) = app.tray.take() {
         tray.remove();
     }
-}
-
-/// Shows a message of the desktop.
-fn notify(message: &str) {
-    let show = || -> zbus::Result<()> {
-        let bus = zbus::blocking::Connection::session()?;
-        let hints = std::collections::HashMap::<&str, zbus::zvariant::Value>::new();
-        let actions: [&str; 0] = [];
-        bus.call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "Notify",
-            &("volumemouse-rs", 0u32, "volumemouse-rs", "volumemouse-rs", message, &actions[..], hints, -1i32),
-        )?;
-        Ok(())
-    };
-    let _ = show();
 }
 
 impl Desktop {
@@ -341,8 +345,12 @@ impl App {
                     self.follow();
                 }
             }
+            Event::Update(event) => self.updated(event),
             Event::Asked(request, answer) => {
                 let _ = answer.send(self.answer(request));
+                if request == Request::Restart {
+                    self.restart();
+                }
             }
         }
     }
@@ -477,10 +485,14 @@ impl App {
 
     fn choose(&mut self, choice: Choice) {
         match choice {
-            Choice::OpenPage => {
-                let mut command = Command::new("xdg-open");
-                command.arg(env!("CARGO_PKG_REPOSITORY"));
-                settings::start(command);
+            Choice::OpenPage => settings::open_page(env!("CARGO_PKG_REPOSITORY")),
+            Choice::OpenDownloads => settings::open_page(update::RELEASES_PAGE),
+            Choice::Update => {
+                if let Some(release) = self.found.clone().filter(|_| !self.installing) {
+                    self.installing = true;
+                    self.updates.install(release);
+                    self.refresh_menu();
+                }
             }
             Choice::OpenSettings => settings::start_window(),
             Choice::Step(step) => self.update(|s| s.step = step),
@@ -500,6 +512,45 @@ impl App {
         }
     }
 
+    fn updated(&mut self, event: update::Event) {
+        match event {
+            update::Event::Found { release, tell } => {
+                let t = text(&self.settings);
+                if tell {
+                    let label = t.update_to(&release.version);
+                    // The body speaks of a click.
+                    let without = format!("volumemouse-rs {}", release.version);
+                    let button = Button { label, choice: Choice::Update, without };
+                    self.tell(t.update_found, t.update_ready.into(), button);
+                }
+                self.found = Some(release);
+                self.refresh_menu();
+            }
+            update::Event::Installed(_) => self.restart(),
+            update::Event::Failed(e) => self.update_failed(e.to_string()),
+        }
+    }
+
+    /// The new version stays in the menu, to be tried again.
+    fn update_failed(&mut self, why: String) {
+        self.installing = false;
+        let t = text(&self.settings);
+        let without = format!("{why}\n{}", update::RELEASES_PAGE);
+        let button = Button { label: t.open_downloads.into(), choice: Choice::OpenDownloads, without };
+        self.tell(t.update_failed, why, button);
+        self.refresh_menu();
+    }
+
+    fn tell(&self, title: &str, body: String, button: Button) {
+        Notice { title: title.into(), body, button: Some(button) }.show(self.events.clone());
+    }
+
+    /// Goes on as the version installed.
+    fn restart(&mut self) {
+        let e = settings::restart();
+        self.update_failed(e.to_string());
+    }
+
     /// Changes the settings as they are stored now, not as last read here.
     fn update(&mut self, change: impl FnOnce(&mut Settings)) {
         self.settings = settings::load();
@@ -517,6 +568,7 @@ impl App {
             self.desktop.use_fonts(fonts::files(lang));
         }
         self.desktop.follow(&self.settings);
+        self.updates.settings_changed();
     }
 
     fn answer(&mut self, request: Request) -> String {
@@ -532,13 +584,20 @@ impl App {
                 String::new()
             }
             Request::Hotkeys => self.desktop.hotkeys().print(),
+            // Done by the caller, after this answer.
+            Request::Restart => String::new(),
         }
     }
 
     fn refresh_menu(&mut self) {
         if let Some(tray) = &self.tray {
             let (starts, outputs) = (settings::starts_at_sign_in(), self.audio.outputs());
-            tray.update(View { settings: self.settings, starts, outputs });
+            let offer = match &self.found {
+                _ if self.installing => Offer::Busy,
+                Some(release) => Offer::Ready(release.version.clone()),
+                None => Offer::None,
+            };
+            tray.update(View { settings: self.settings, starts, outputs, offer });
         }
     }
 }

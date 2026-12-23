@@ -12,6 +12,7 @@ mod fonts;
 mod hotkeys;
 mod keys;
 mod logic;
+mod notice;
 mod osd;
 mod panel;
 mod portal;
@@ -31,6 +32,7 @@ use crate::config::Settings;
 use crate::lang::{self, Lang};
 use crate::text::{self, Text};
 use crate::ui::keys::Slot;
+use crate::update;
 
 /// What the main thread is told.
 pub enum Event {
@@ -50,6 +52,8 @@ pub enum Event {
     HotkeysChanged,
     /// The desktop portal answered whether it has hotkeys.
     Portal(Option<portal::Hotkeys>),
+    /// A new version was found, or the one asked for is in place or not.
+    Update(update::Event),
     /// The settings window asks; the answer goes back.
     Asked(settings::Request, Sender<String>),
 }

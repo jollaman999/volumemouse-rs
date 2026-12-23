@@ -8,10 +8,18 @@
 # `make linux` builds in a container of its own, made from Dockerfile.linux,
 # whose old glibc lets the program run on older systems too. `make test` runs
 # there as well: the tests are linked with the sound server's library.
-# Output: dist/volumemouse-rs-linux-x86_64.tar.gz
+# Output: dist/volumemouse-rs-linux-x86_64.tar.gz, and the program alone,
+# which updates download, dist/volumemouse-rs-linux-x86_64
+#
+# `make sums` lists the SHA-256 of a release's files, all of them in dist, in
+# dist/SHA256SUMS. Updates need it, and the files' names as they are.
+#
+# CARGO_FLAGS="--features dev" makes a build that takes the latest release
+# from a file, to try updates. `make sums` refuses it.
 IMAGE ?= volumemouse-build
 OUT := target/docker
 DIST := dist
+CARGO_FLAGS ?=
 
 IN_DOCKER = docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp \
 	-e CARGO_HOME=/out/cargo -e CARGO_TARGET_DIR=/out \
@@ -29,20 +37,24 @@ IN_LINUX_DOCKER = docker run --rm $(DOCKER_FLAGS) -u $$(id -u):$$(id -g) -e HOME
 LINUX_NAME := volumemouse-rs-linux-x86_64
 LINUX_FILES := $(LINUX_OUT)/release/volumemouse-rs $(LINUX_OUT)/release/volumemouse-rs.png \
 	packaging/linux/volumemouse-rs.desktop LICENSE
+LINUX_FOLDER := $(LINUX_OUT)/archive/$(LINUX_NAME)
+
+RELEASE_FILES := volumemouse-rs.exe $(LINUX_NAME) $(LINUX_NAME).tar.gz volumemouse-rs-mac.zip \
+	volumemouse@jollaman999.github.io.shell-extension.zip
 
 MAC_TARGETS := aarch64-apple-darwin x86_64-apple-darwin
 APP := $(DIST)/volumemouse-rs.app/Contents
 
-.PHONY: windows mac linux linux-image test lock clean
+.PHONY: windows mac linux linux-image test sums lock clean
 
 windows:
 	mkdir -p $(OUT) $(DIST)
-	$(IN_DOCKER) cargo build --release --target x86_64-pc-windows-gnu
+	$(IN_DOCKER) cargo build --release --target x86_64-pc-windows-gnu $(CARGO_FLAGS)
 	cp $(OUT)/x86_64-pc-windows-gnu/release/volumemouse-rs.exe $(DIST)/volumemouse-rs.exe
 
 mac:
 	mkdir -p $(APP)/MacOS $(APP)/Resources
-	MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release $(MAC_TARGETS:%=--target %)
+	MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release $(MAC_TARGETS:%=--target %) $(CARGO_FLAGS)
 	lipo -create -output $(APP)/MacOS/volumemouse-rs $(MAC_TARGETS:%=target/%/release/volumemouse-rs)
 	cp target/aarch64-apple-darwin/release/Info.plist $(APP)/Info.plist
 	cp target/aarch64-apple-darwin/release/volumemouse-rs.icns $(APP)/Resources/volumemouse-rs.icns
@@ -55,14 +67,20 @@ linux-image:
 	docker image inspect $(LINUX_IMAGE) >/dev/null 2>&1 || docker build -t $(LINUX_IMAGE) - < Dockerfile.linux
 
 linux: linux-image
-	mkdir -p $(LINUX_OUT) $(DIST)/$(LINUX_NAME)
-	$(IN_LINUX_DOCKER) cargo build --release
-	cp $(LINUX_FILES) $(DIST)/$(LINUX_NAME)/
-	tar -C $(DIST) --owner=0 --group=0 -czf $(DIST)/$(LINUX_NAME).tar.gz $(LINUX_NAME)
+	mkdir -p $(LINUX_FOLDER) $(DIST)
+	$(IN_LINUX_DOCKER) cargo build --release $(CARGO_FLAGS)
+	cp $(LINUX_FILES) $(LINUX_FOLDER)/
+	cp -T $(LINUX_OUT)/release/volumemouse-rs $(DIST)/$(LINUX_NAME)
+	tar -C $(LINUX_OUT)/archive --owner=0 --group=0 -czf $(DIST)/$(LINUX_NAME).tar.gz $(LINUX_NAME)
 
 test: linux-image
 	mkdir -p $(LINUX_OUT)
-	$(IN_LINUX_DOCKER) cargo test
+	$(IN_LINUX_DOCKER) cargo test $(CARGO_FLAGS)
+
+sums:
+	cd $(DIST) && ls $(RELEASE_FILES) >/dev/null
+	! grep -l VOLUMEMOUSE_LATEST $(addprefix $(DIST)/,$(RELEASE_FILES))
+	cd $(DIST) && sha256sum $(RELEASE_FILES) > SHA256SUMS
 
 .PHONY: image
 image:

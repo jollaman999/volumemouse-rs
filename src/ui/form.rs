@@ -1,4 +1,4 @@
-//! The window's contents: one row for each setting, in three sections.
+//! The window's contents: one row for each setting, in four sections.
 
 use std::ops::RangeInclusive;
 
@@ -9,11 +9,14 @@ use eframe::egui::{
 use eframe::emath::Numeric;
 
 use super::keys::{Refused, Slot};
+use super::update::{Ask, State};
 use crate::config::{
     MAX_VOLUME_RANGE, OSD_MS_RANGE, OSD_SIZE_RANGE, OsdPlace, OsdStyle, STEP_RANGE, Settings,
+    UPDATE_HOURS,
 };
 use crate::lang::Lang;
 use crate::text::Text;
+use crate::update::VERSION;
 
 pub const ROW_HEIGHT: f32 = 26.0;
 /// The width of the sliders, lists and hotkey fields.
@@ -44,6 +47,9 @@ pub struct Form {
     pub listed: bool,
     /// Languages whose own names no font draws.
     pub no_font: Vec<Lang>,
+    pub update: State,
+    /// What the user wants done about updates.
+    pub asked: Option<Ask>,
 }
 
 impl Form {
@@ -60,6 +66,8 @@ impl Form {
             restored: false,
             listed: false,
             no_font: Vec::new(),
+            update: State::Unknown,
+            asked: None,
         }
     }
 
@@ -128,6 +136,9 @@ impl Form {
         let warning = self.warning().unwrap_or_else(|| " ".to_string());
         ui.colored_label(ui.visuals().error_fg_color, warning);
 
+        ui.add_space(SECTION_GAP);
+        self.updates(ui);
+
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             let changed = self.settings != Settings::default();
             if ui.add_enabled(changed, Button::new(t.defaults)).clicked() {
@@ -136,6 +147,47 @@ impl Form {
                 self.waiting = None;
                 self.refused = None;
             }
+        });
+    }
+
+    fn updates(&mut self, ui: &mut Ui) {
+        let t = self.text;
+        section(ui, t.updates);
+        let (label, ask) = self.update.button(t);
+        row(ui, t.version, |ui| {
+            ui.label(VERSION);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(ask.is_some(), Button::new(label)).clicked() {
+                    self.asked = ask;
+                }
+            });
+        });
+        // Always there too. Text too long for it shows whole under the
+        // cursor.
+        let (text, failed) = self.update.says(t);
+        ui.horizontal(|ui| {
+            ui.set_min_height(ROW_HEIGHT);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if failed && ui.link(t.open_downloads).clicked() {
+                    self.asked = Some(Ask::OpenPage);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let mut text = RichText::new(text);
+                    if failed {
+                        text = text.color(ui.visuals().error_fg_color);
+                    }
+                    ui.add(Label::new(text).truncate());
+                });
+            });
+        });
+        let s = &mut self.settings;
+        row(ui, t.update_check, |ui| {
+            ui.checkbox(&mut s.update_check, "");
+        });
+        ui.add_enabled_ui(s.update_check, |ui| {
+            row(ui, t.update_every, |ui| {
+                list(ui, "hours", &mut s.update_hours, UPDATE_HOURS, |hours| hours_name(hours, t));
+            });
         });
     }
 
@@ -190,6 +242,17 @@ fn place_name(place: OsdPlace, t: &Text) -> &'static str {
         OsdPlace::Bottom => t.place_bottom,
         OsdPlace::Top => t.place_top,
         OsdPlace::Center => t.place_center,
+    }
+}
+
+/// The name of one of [`UPDATE_HOURS`].
+fn hours_name(hours: u32, t: &Text) -> &'static str {
+    match hours {
+        1 => t.every_hour,
+        12 => t.every_12_hours,
+        24 => t.every_day,
+        168 => t.every_week,
+        _ => t.every_6_hours,
     }
 }
 

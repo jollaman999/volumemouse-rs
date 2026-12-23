@@ -23,6 +23,8 @@ mod menu;
 mod osd;
 #[cfg(target_os = "macos")]
 mod settings;
+#[cfg(target_os = "macos")]
+mod updater;
 mod volume;
 
 #[cfg(target_os = "macos")]

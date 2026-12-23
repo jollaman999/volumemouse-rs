@@ -9,15 +9,18 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSSize, NSString, NSURL};
 
+use super::logic::Update;
 use super::settings;
 use crate::config::{self, OsdStyle, Settings};
 use crate::icon;
 use crate::outputs::Outputs;
+use crate::update::Release;
 
 /// What a menu choice asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Choice {
     OpenPage,
+    Update,
     OpenSettings,
     Step(u32),
     /// The device at this place in the list.
@@ -30,6 +33,7 @@ pub enum Choice {
 
 const ID_VERSION: isize = 1;
 const ID_SETTINGS: isize = 2;
+const ID_UPDATE: isize = 3;
 const ID_STEP: isize = 100;
 const ID_OSD: isize = 200;
 const ID_START: isize = 201;
@@ -44,6 +48,7 @@ const ICON_POINTS: u32 = 18;
 pub fn choice(tag: isize) -> Option<Choice> {
     match tag {
         ID_VERSION => Some(Choice::OpenPage),
+        ID_UPDATE => Some(Choice::Update),
         ID_SETTINGS => Some(Choice::OpenSettings),
         ID_OSD => Some(Choice::ToggleOsd),
         ID_KEEP_MUTE => Some(Choice::ToggleKeepMute),
@@ -78,6 +83,7 @@ pub fn fill(
     menu: &NSMenu,
     now: &Settings,
     outputs: &Outputs,
+    update: &Update<Release>,
     target: &AnyObject,
     chosen: Sel,
 ) {
@@ -91,6 +97,12 @@ pub fn fill(
     };
     menu.removeAllItems();
     add(menu, &format!("{} {}", t.version, env!("CARGO_PKG_VERSION")), ID_VERSION, false);
+    match update {
+        Update::None => {}
+        Update::Ready(release) => add(menu, &t.update_to(&release.version), ID_UPDATE, false),
+        // Without an action, it cannot be chosen.
+        Update::Installing(_) => menu.addItem(&item(mtm, t.updating, None)),
+    }
     add(menu, t.settings, ID_SETTINGS, false);
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     let steps = submenu(mtm, menu, t.step);
@@ -129,9 +141,9 @@ fn item(mtm: MainThreadMarker, title: &str, action: Option<Sel>) -> Retained<NSM
     }
 }
 
-/// Opens the project page in the default browser.
-pub fn open_page() {
-    if let Some(url) = NSURL::URLWithString(&NSString::from_str(env!("CARGO_PKG_REPOSITORY"))) {
+/// Opens a page in the default browser.
+pub fn open_page(url: &str) {
+    if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
         NSWorkspace::sharedWorkspace().openURL(&url);
     }
 }

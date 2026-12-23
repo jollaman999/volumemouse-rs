@@ -3,13 +3,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
+use std::time::Duration;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventMask, NSEventPhase,
+    NSAlert, NSAlertSecondButtonReturn, NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventMask, NSEventPhase,
     NSEventType, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusItem, NSWorkspace,
     NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
     NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
@@ -28,7 +29,7 @@ use super::hotkeys::Hotkeys;
 use super::logic::{Merged, Scroll};
 use super::osd::{self, Osd};
 use super::volume::{Level, Limits, Volume};
-use super::{bar, logic, menu, settings};
+use super::{bar, logic, menu, settings, updater};
 use crate::config::Settings;
 use crate::outputs::{Output, Outputs};
 use crate::ui::keys::Slot;
@@ -36,6 +37,8 @@ use crate::wheel::Accum;
 
 /// How often the audio device is looked at after a change, in seconds.
 const POLL: f64 = 0.01;
+/// How long a program that takes the place of another waits for its end.
+const REPLACING: Duration = Duration::from_secs(10);
 
 /// What macOS tells when the screen is unlocked.
 const UNLOCKED: &str = "com.apple.screenIsUnlocked";
@@ -98,30 +101,56 @@ impl Drop for Awake {
     }
 }
 
-/// In front of the other programs: this one has no icon in the Dock to find
-/// it by.
 pub fn show_error(mtm: MainThreadMarker, e: &str) {
+    show(mtm, e, None);
+}
+
+/// Shows `text` in front of the other programs: this one has no icon in the
+/// Dock to find it by. Whether the user chose `other`, a button next to OK.
+pub fn show(mtm: MainThreadMarker, text: &str, other: Option<&str>) -> bool {
     // What takes its place needs macOS 14.
     #[allow(deprecated)]
     NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str("volumemouse-rs"));
-    alert.setInformativeText(&NSString::from_str(e));
-    alert.runModal();
+    alert.setInformativeText(&NSString::from_str(text));
+    if let Some(other) = other {
+        alert.addButtonWithTitle(&NSString::from_str("OK"));
+        alert.addButtonWithTitle(&NSString::from_str(other));
+    }
+    alert.runModal() == NSAlertSecondButtonReturn
+}
+
+/// Has the main thread call [`updater::hear`]. From any thread.
+pub fn wake() {
+    let nothing: Option<&AnyObject> = None;
+    let () = unsafe {
+        msg_send![
+            Delegate::class(),
+            performSelectorOnMainThread: sel!(hearUpdater),
+            withObject: nothing,
+            waitUntilDone: false
+        ]
+    };
 }
 
 pub fn run() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    // One copy per user; a second start just leaves. Locked until the
-    // process ends.
+    // One copy per user; a second start just leaves, unless it is there to
+    // take over. Locked until the process ends.
     let lock = settings::lock_file();
+    let replaces = std::env::args().any(|arg| arg == updater::REPLACE);
+    let wait = if replaces { REPLACING } else { Duration::ZERO };
     if let Some(lock) = &lock
-        && matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+        && !logic::within(wait, Duration::from_millis(50), || {
+            !matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+        })
     {
         return;
     }
+    crate::update::clean_old();
     let ns_app = NSApplication::sharedApplication(mtm);
     ns_app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
@@ -146,6 +175,7 @@ pub fn run() {
     APP.with(|a| *a.borrow_mut() = Some(app));
     listen(&delegate);
     monitor(mtm);
+    updater::start();
     ns_app.run();
 }
 
@@ -158,6 +188,7 @@ fn listen(delegate: &Delegate) {
         (settings::LENT, sel!(hotkeysLent:)),
         (settings::RETURNED, sel!(hotkeysReturned:)),
         (settings::ASKED, sel!(hotkeysAsked:)),
+        (settings::RESTART, sel!(newVersionPlaced:)),
         (UNLOCKED, sel!(comesBack:)),
     ] {
         unsafe {
@@ -270,6 +301,7 @@ impl App {
     fn follow(&mut self) {
         self.osd.follow(&self.settings);
         self.hotkeys.follow(&self.settings);
+        updater::settings_changed();
     }
 
     /// Keeps looking at the audio device as long as it may still show a
@@ -426,7 +458,8 @@ pub fn with_osd(f: impl FnOnce(&Osd)) {
 
 fn choose(mtm: MainThreadMarker, choice: menu::Choice) {
     match choice {
-        menu::Choice::OpenPage => menu::open_page(),
+        menu::Choice::OpenPage => menu::open_page(env!("CARGO_PKG_REPOSITORY")),
+        menu::Choice::Update => updater::install(),
         menu::Choice::OpenSettings => settings::start_window(),
         menu::Choice::Step(step) => update(|s| s.step = step),
         menu::Choice::Output(i) => {
@@ -473,7 +506,8 @@ define_class!(
             let settings = settings::load();
             with_app(|app| {
                 app.outputs = audio::outputs();
-                menu::fill(self.mtm(), menu, &settings, &app.outputs, self, sel!(choose:));
+                let (outputs, update) = (&app.outputs, updater::update());
+                menu::fill(self.mtm(), menu, &settings, outputs, &update, self, sel!(choose:));
             });
         }
     }
@@ -501,6 +535,18 @@ define_class!(
         #[unsafe(method(comesBack:))]
         fn comes_back(&self, _: &NSNotification) {
             MERGED.set(Merged::default());
+        }
+
+        #[unsafe(method(hearUpdater))]
+        fn hear_updater() {
+            if let Some(mtm) = MainThreadMarker::new() {
+                updater::hear(mtm);
+            }
+        }
+
+        #[unsafe(method(newVersionPlaced:))]
+        fn new_version_placed(&self, _: &NSNotification) {
+            updater::restart();
         }
 
         #[unsafe(method(hotkeysLent:))]

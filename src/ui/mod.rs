@@ -4,6 +4,7 @@
 
 mod form;
 pub mod keys;
+mod update;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use crate::lang::Lang;
 use crate::text;
 use form::Form;
 use keys::{Keys, Press};
+use update::{Ask, Updates};
 
 /// A font in a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +74,11 @@ pub trait Host {
     /// for a key. Said again every [`READ_EVERY`]: it takes them back by
     /// itself once that stops.
     fn lend_hotkeys(&self, on: bool);
+    /// Has the running program start anew from its file, which is another
+    /// version now. Nothing if none runs.
+    fn restart_running(&self);
+    /// Opens an address in the browser.
+    fn open_page(&self, url: &str);
 }
 
 /// What draws the window: OpenGL, and Direct3D where that fails.
@@ -124,6 +131,7 @@ fn window_icon() -> egui::IconData {
 
 /// Shows the window until it is closed.
 pub fn run(host: &dyn Host) -> Result<(), String> {
+    let _ = crate::update::locate();
     let drawn = Drawn::new(host, language(host, &host.load()), false);
     let height = drawn.height();
     let mut result = Ok(());
@@ -335,6 +343,9 @@ struct Window<'a> {
     fitted: Option<(Screen, f64)>,
     /// Where the window is, and since when.
     place: Option<(egui::Pos2, f64)>,
+    updates: Updates,
+    /// Whether the window is yet to look for a new version by itself.
+    unasked: bool,
 }
 
 impl<'a> Window<'a> {
@@ -353,6 +364,8 @@ impl<'a> Window<'a> {
             height,
             fitted: None,
             place: None,
+            updates: Updates::new(),
+            unasked: true,
         }
     }
 
@@ -497,6 +510,22 @@ impl<'a> Window<'a> {
         }
     }
 
+    /// Does what is asked for about updates, and once after opening looks
+    /// for one, unless that is turned off.
+    fn follow_updates(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.unasked) && self.stored.0.update_check {
+            self.form.asked.get_or_insert(Ask::Check);
+        }
+        if let Some(ask) = self.form.asked.take() {
+            self.updates.take(ask, self.host, ctx);
+        }
+        self.updates.hear(self.host);
+        if self.form.update != self.updates.state {
+            self.form.update = self.updates.state.clone();
+            ctx.request_repaint();
+        }
+    }
+
     /// Takes the hotkey pressed for the waiting field, if any.
     fn listen(&mut self, focused: bool) {
         let Some(slot) = self.form.waiting else {
@@ -616,6 +645,7 @@ impl eframe::App for Window<'_> {
         let changed = self.sync(now, pointer_down);
         self.speak(&ctx, now);
         self.lend(now);
+        self.follow_updates(&ctx);
         if changed || self.form.waiting.is_some() {
             ctx.request_repaint();
         } else {
@@ -658,6 +688,7 @@ pub fn font_files(test: &str) -> (PathBuf, Vec<FontFile>) {
 mod tests {
     use std::cell::{Cell, RefCell};
 
+    use super::update::State;
     use super::*;
     use crate::config::{OsdPlace, OsdStyle};
 
@@ -672,6 +703,8 @@ mod tests {
         missing: Cell<[bool; 5]>,
         held: Cell<bool>,
         fonts: Vec<FontFile>,
+        restarts: Cell<u32>,
+        pages: RefCell<Vec<String>>,
     }
 
     impl Host for Fake {
@@ -709,6 +742,12 @@ mod tests {
         }
         fn lend_hotkeys(&self, on: bool) {
             self.lent.borrow_mut().push(on);
+        }
+        fn restart_running(&self) {
+            self.restarts.set(self.restarts.get() + 1);
+        }
+        fn open_page(&self, url: &str) {
+            self.pages.borrow_mut().push(url.to_string());
         }
     }
 
@@ -827,6 +866,8 @@ mod tests {
             hot_mic_mute: Hotkey::parse("Shift+Win+M"),
             hot_output: Hotkey::parse("Ctrl+]"),
             language: Some(Lang::ZhTw),
+            update_check: false,
+            update_hours: 168,
         };
         let default = Settings::default();
         assert_eq!(with_changes(default, &default, &changed), changed);
@@ -1093,12 +1134,19 @@ mod tests {
             let labels = [
                 t.step, t.max_volume, t.keep_mute, t.start, t.language, t.osd_style, t.osd_place,
                 t.osd_size, t.osd_time, t.osd_color, t.hot_up, t.hot_down, t.hot_mute,
-                t.hot_mic_mute, t.hot_output,
+                t.hot_mic_mute, t.hot_output, t.version, t.update_check, t.update_every,
             ];
             let choices = [
                 t.system_language, t.style_off, t.style_horizontal, t.style_vertical,
                 t.style_number, t.place_taskbar, t.place_bottom, t.place_top, t.place_center,
+                t.every_hour, t.every_6_hours, t.every_12_hours, t.every_day, t.every_week,
             ];
+            let states = [
+                t.checking, t.check_failed, t.up_to_date, t.update_found, t.updating, t.updated,
+                t.update_failed,
+            ];
+            let update_to = t.update_to("0.10.10");
+            let update = row - form::LABEL_WIDTH - 8.0 - width("0.10.10") - 8.0 - padding;
             // A list may take the place of the button next to it, and has
             // an arrow.
             let choice = row - form::LABEL_WIDTH - 8.0 - padding - 8.0 - 18.0;
@@ -1109,6 +1157,10 @@ mod tests {
                 (&[t.clear][..], form::SIDE_WIDTH - padding),
                 (&[t.hotkey_taken, t.no_hotkeys][..], row),
                 (&[t.defaults][..], row - padding),
+                (&states[..], row),
+                (&[t.check_now, update_to.as_str()][..], update),
+                // Next to the reason.
+                (&[t.open_downloads][..], row / 2.0),
             ] {
                 let wide = texts.iter().filter(|text| width(text) > room);
                 long.extend(wide.map(|text| format!("{lang:?} {text}: {} > {room}", width(text))));
@@ -1137,9 +1189,60 @@ mod tests {
     }
 
     #[test]
-    fn height_fits_a_small_screen() {
+    fn height_fits_a_scaled_screen() {
         let height = content_height(&egui::FontDefinitions::default(), Lang::En);
-        assert!((400.0..670.0).contains(&height), "{height}");
+        // As a window: a Full HD screen at 125%, less the taskbar.
+        assert!((400.0..864.0 - TASKBAR - TITLE_BAR).contains(&height), "{height}");
+    }
+
+    #[test]
+    fn the_height_is_the_same_whatever_is_said_of_updates() {
+        let height = |state: State| {
+            let ctx = egui::Context::default();
+            prepare(&ctx, egui::FontDefinitions::default());
+            let mut form = Form::new(text::of(Lang::En), Settings::default(), false);
+            form.update = state;
+            let mut height = 0.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(WIDTH, 4000.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.set_width(WIDTH - MARGIN.sum().x);
+                form.show(ui);
+                height = ui.min_rect().height();
+            });
+            output.textures_delta.clear();
+            height
+        };
+        let long = crate::update::Error::Get("https://host/".into(), "a long reason ".repeat(20));
+        let release = crate::update::release("99.0.0");
+        let plain = height(State::Unknown);
+        for state in [
+            State::UpToDate,
+            State::Found(release.clone()),
+            State::CheckFailed(long.clone()),
+            State::Failed(release, long),
+        ] {
+            assert_eq!(height(state.clone()), plain, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn the_running_program_starts_anew_once_updated() {
+        let host = Fake::default();
+        host.settings.set(Some(Settings { update_check: false, ..Settings::default() }));
+        let mut w = window(&host);
+        let ctx = egui::Context::default();
+        w.follow_updates(&ctx);
+        assert_eq!(w.form.update, State::Unknown);
+        w.updates.finish(State::Installed);
+        w.follow_updates(&ctx);
+        w.follow_updates(&ctx);
+        assert_eq!((w.form.update.clone(), host.restarts.get()), (State::Installed, 1));
+        w.form.asked = Some(Ask::OpenPage);
+        w.follow_updates(&ctx);
+        assert_eq!(*host.pages.borrow(), [crate::update::RELEASES_PAGE]);
     }
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> egui::Rect {

@@ -16,6 +16,10 @@ use crate::outputs::Outputs;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
     OpenPage,
+    /// Install the new version found.
+    Update,
+    /// Open the page to download it from by hand.
+    OpenDownloads,
     OpenSettings,
     Step(u32),
     /// The output device of this id.
@@ -32,12 +36,22 @@ const ICON_SIZES: [u32; 6] = [16, 22, 24, 32, 48, 64];
 /// not told.
 const ICON_RGB: [u8; 3] = [0x00, 0x78, 0xd4];
 
+/// What the menu has about a new version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Offer {
+    None,
+    Ready(String),
+    /// It is being installed.
+    Busy,
+}
+
 /// What the menu shows.
 #[derive(Debug)]
 pub struct View {
     pub settings: Settings,
     pub starts: bool,
     pub outputs: Outputs,
+    pub offer: Offer,
 }
 
 struct Item {
@@ -94,15 +108,20 @@ impl ksni::Tray for Item {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let View { settings, starts, outputs } = &self.view;
+        let View { settings, starts, outputs, offer } = &self.view;
         let t = text(settings);
         let steps = config::STEPS.map(|step| check(&format!("{step}%"), step == settings.step, Choice::Step(step)));
         let devices = outputs.list.iter().map(|device| {
             let current = outputs.current.as_ref() == Some(&device.id);
             check(&device.name, current, Choice::Output(device.id.clone()))
         });
-        vec![
-            item(&format!("{} {}", t.version, env!("CARGO_PKG_VERSION")), Choice::OpenPage),
+        let mut items = vec![item(&format!("{} {}", t.version, env!("CARGO_PKG_VERSION")), Choice::OpenPage)];
+        match offer {
+            Offer::None => {}
+            Offer::Ready(version) => items.push(item(&t.update_to(version), Choice::Update)),
+            Offer::Busy => items.push(grayed(t.updating)),
+        }
+        items.extend([
             item(t.settings, Choice::OpenSettings),
             MenuItem::Separator,
             menu(t.step, steps.into()),
@@ -112,7 +131,8 @@ impl ksni::Tray for Item {
             check(t.start, *starts, Choice::ToggleStart),
             MenuItem::Separator,
             item(t.exit, Choice::Exit),
-        ]
+        ]);
+        items
     }
 }
 
@@ -123,6 +143,10 @@ fn item(label: &str, choice: Choice) -> MenuItem<Item> {
         ..Default::default()
     }
     .into()
+}
+
+fn grayed(label: &str) -> MenuItem<Item> {
+    StandardItem { label: escape(label), enabled: false, ..Default::default() }.into()
 }
 
 fn check(label: &str, checked: bool, choice: Choice) -> MenuItem<Item> {

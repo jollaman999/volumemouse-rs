@@ -7,9 +7,9 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,7 @@ use crate::hotkey::Hotkey;
 use crate::lang::Lang;
 use crate::ui::keys::Slot;
 use crate::ui::{self, FontFile, Host};
+use crate::update;
 
 const NAME: &str = "volumemouse-rs";
 
@@ -72,6 +73,46 @@ fn print(settings: &Settings) -> String {
     settings.values().into_iter().map(line).collect()
 }
 
+/// What the look for updates keeps, in a file next to the settings': the
+/// settings window writes those at any time.
+pub struct Updates;
+
+impl Updates {
+    fn get(name: &str) -> Option<String> {
+        let file = std::fs::read_to_string(own_dir()?.join("updates")).ok()?;
+        logic::entries(&file).find(|(n, _)| *n == name).map(|(_, v)| v.to_string())
+    }
+
+    fn set(name: &str, value: &str) {
+        if let Some(path) = own_dir().map(|dir| dir.join("updates")) {
+            let file = std::fs::read_to_string(&path).unwrap_or_default();
+            let _ = replace(&path, &logic::with_entry(&file, name, value));
+        }
+    }
+}
+
+impl update::Store for Updates {
+    fn settings(&self) -> Settings {
+        load()
+    }
+
+    fn looked(&self) -> Option<u64> {
+        Self::get("UpdateLooked")?.parse().ok()
+    }
+
+    fn set_looked(&self, unix_seconds: u64) {
+        Self::set("UpdateLooked", &unix_seconds.to_string());
+    }
+
+    fn told(&self) -> Option<String> {
+        Self::get("UpdateTold")
+    }
+
+    fn set_told(&self, version: &str) {
+        Self::set("UpdateTold", version);
+    }
+}
+
 /// Puts a whole new file in place, so that nobody reads half of one. Where
 /// the path is a link, its target is replaced.
 fn replace(path: &Path, text: &str) -> std::io::Result<()> {
@@ -97,8 +138,7 @@ fn autostart_file() -> Option<PathBuf> {
 /// at the start: once an update put a new file there, the system tells of
 /// the old one, which is gone.
 pub fn exe() -> Option<&'static Path> {
-    static EXE: OnceLock<Option<PathBuf>> = OnceLock::new();
-    EXE.get_or_init(|| std::env::current_exe().ok()).as_deref()
+    update::locate().ok()
 }
 
 /// Whether the desktop starts this very program at login.
@@ -138,6 +178,19 @@ pub fn first(name: &str) -> Option<Option<File>> {
     }
 }
 
+/// As [`first`], for a copy that takes the place of one about to end: waits
+/// that long for it.
+pub fn first_within(name: &str, patience: Duration) -> Option<Option<File>> {
+    let until = Instant::now() + patience;
+    loop {
+        let lock = first(name);
+        if lock.is_some() || Instant::now() >= until {
+            return lock;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// What the settings window asks of the running program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -147,14 +200,17 @@ pub enum Request {
     Lend(bool),
     /// How the hotkeys are, answered with [`HotkeyState::print`].
     Hotkeys,
+    /// A new version is in place: go on as that one.
+    Restart,
 }
 
 impl Request {
-    const ALL: [(Self, &str); 4] = [
+    const ALL: [(Self, &str); 5] = [
         (Self::Reload, "reload"),
         (Self::Lend(true), "lend"),
         (Self::Lend(false), "return"),
         (Self::Hotkeys, "hotkeys"),
+        (Self::Restart, "restart"),
     ];
 
     fn word(self) -> &'static str {
@@ -215,6 +271,26 @@ pub fn start(mut command: Command) {
         // Its end is taken in, or it would stay in the list of processes.
         std::thread::spawn(move || child.wait());
     }
+}
+
+/// The argument of a program that takes the place of the one before it.
+pub const REPLACE: &str = "--replace";
+
+/// Goes on as the program in the file now, and returns only when that
+/// fails. It stays the same process: ended, it could take with it a new one
+/// it started, where the desktop runs each program as a service. All it has
+/// open, the lock too, closes at that moment.
+pub fn restart() -> std::io::Error {
+    match exe() {
+        Some(exe) => Command::new(exe).arg(REPLACE).exec(),
+        None => std::io::ErrorKind::NotFound.into(),
+    }
+}
+
+pub fn open_page(url: &str) {
+    let mut command = Command::new("xdg-open");
+    command.arg(url);
+    start(command);
 }
 
 /// Starts the settings window in a process of its own.
@@ -387,6 +463,14 @@ impl Host for Linux {
 
     fn hotkeys_there(&self) -> [Option<String>; Slot::ALL.len()] {
         self.hotkeys.borrow().there.clone()
+    }
+
+    fn restart_running(&self) {
+        ask(Request::Restart);
+    }
+
+    fn open_page(&self, url: &str) {
+        open_page(url);
     }
 
     fn lend_hotkeys(&self, on: bool) {

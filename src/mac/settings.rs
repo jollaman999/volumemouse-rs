@@ -25,13 +25,14 @@ use objc2_foundation::{
     NSNotificationSuspensionBehavior, NSObject, NSString,
 };
 
-use super::{ID, hotkeys, keys, logic};
+use super::{ID, hotkeys, keys, logic, menu};
 use crate::config::{Settings, Value};
 use crate::hotkey::Hotkey;
 use crate::lang::{self, Lang};
 use crate::text::{self, Text};
 use crate::ui::keys::Slot;
 use crate::ui::{self, FontFile, Host};
+use crate::update::Store;
 
 /// Posted when the settings window stored new settings.
 pub const CHANGED: &str = "io.github.jollaman999.volumemouse-rs.changed";
@@ -44,6 +45,8 @@ pub const RETURNED: &str = "io.github.jollaman999.volumemouse-rs.returned";
 pub const ASKED: &str = "io.github.jollaman999.volumemouse-rs.asked";
 /// Tells with [`logic::flags_text`] which hotkeys something else has.
 pub const MISSING: &str = "io.github.jollaman999.volumemouse-rs.missing";
+/// Posted when the settings window put a new version in place.
+pub const RESTART: &str = "io.github.jollaman999.volumemouse-rs.restart";
 /// How long after it last asked for a key the window counts as waiting.
 const WAITING: Duration = Duration::from_millis(300);
 
@@ -67,8 +70,12 @@ pub fn load() -> Settings {
             let number = value(name)?.downcast::<CFNumber>().ok()?;
             u32::try_from(number.as_i64()?).ok()
         },
-        |name| Some(value(name)?.downcast::<CFString>().ok()?.to_string()),
+        string,
     )
+}
+
+fn string(name: &str) -> Option<String> {
+    Some(value(name)?.downcast::<CFString>().ok()?.to_string())
 }
 
 fn value(name: &str) -> Option<CFRetained<CFPropertyList>> {
@@ -79,18 +86,53 @@ fn value(name: &str) -> Option<CFRetained<CFPropertyList>> {
 /// A failure is dropped: the setting then lasts until the stored ones are
 /// next read.
 pub fn save(settings: &Settings) {
-    let (user, host) = unsafe { (kCFPreferencesCurrentUser, kCFPreferencesAnyHost) };
     for (name, value) in settings.values() {
-        let (name, id) = (CFString::from_str(name), CFString::from_static_str(ID));
-        let set = |value: &CFPropertyList| unsafe {
-            CFPreferencesSetValue(&name, Some(value), &id, user, host);
-        };
         match value {
-            Value::Number(v) => set(&CFNumber::new_i64(i64::from(v))),
-            Value::Text(t) => set(&CFString::from_str(&t)),
+            Value::Number(v) => set(name, &CFNumber::new_i64(i64::from(v))),
+            Value::Text(t) => set(name, &CFString::from_str(&t)),
         }
     }
     synchronize();
+}
+
+fn set(name: &str, value: &CFPropertyList) {
+    let (name, id) = (CFString::from_str(name), CFString::from_static_str(ID));
+    unsafe {
+        let (user, host) = (kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        CFPreferencesSetValue(&name, Some(value), &id, user, host);
+    }
+}
+
+const LOOKED: &str = "UpdateLooked";
+const TOLD_OF: &str = "UpdateTold";
+
+/// What the search for updates keeps, next to the settings.
+pub struct Defaults;
+
+impl Store for Defaults {
+    fn settings(&self) -> Settings {
+        load()
+    }
+
+    fn looked(&self) -> Option<u64> {
+        synchronize();
+        string(LOOKED)?.parse().ok()
+    }
+
+    fn set_looked(&self, unix_seconds: u64) {
+        set(LOOKED, &CFString::from_str(&unix_seconds.to_string()));
+        synchronize();
+    }
+
+    fn told(&self) -> Option<String> {
+        synchronize();
+        string(TOLD_OF)
+    }
+
+    fn set_told(&self, version: &str) {
+        set(TOLD_OF, &CFString::from_str(version));
+        synchronize();
+    }
 }
 
 /// Writes what was set here and has what others set read anew.
@@ -418,6 +460,14 @@ impl Host for Mac {
         self.hear_missing();
         post(ASKED, None);
         TOLD.get()
+    }
+
+    fn restart_running(&self) {
+        post(RESTART, None);
+    }
+
+    fn open_page(&self, url: &str) {
+        menu::open_page(url);
     }
 
     fn lend_hotkeys(&self, on: bool) {

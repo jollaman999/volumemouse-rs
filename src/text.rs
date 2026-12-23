@@ -56,6 +56,33 @@ pub struct Text {
     pub use_extension: &'static str,
     /// Shown where the desktop gives programs no hotkeys.
     pub no_hotkeys: &'static str,
+    /// The settings window's last section.
+    pub updates: &'static str,
+    /// Whether to look for new versions without being asked.
+    pub update_check: &'static str,
+    /// Before one of the times that follow.
+    pub update_every: &'static str,
+    pub every_hour: &'static str,
+    pub every_6_hours: &'static str,
+    pub every_12_hours: &'static str,
+    pub every_day: &'static str,
+    pub every_week: &'static str,
+    pub check_now: &'static str,
+    pub checking: &'static str,
+    pub check_failed: &'static str,
+    pub up_to_date: &'static str,
+    /// With "{}" for the version, filled in by [`Text::update_to`].
+    update_to: &'static str,
+    /// The title of the notification of a new version, and what it says.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub update_found: &'static str,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub update_ready: &'static str,
+    pub updating: &'static str,
+    /// Shown once the new version is in place.
+    pub updated: &'static str,
+    pub update_failed: &'static str,
+    pub open_downloads: &'static str,
     pub defaults: &'static str,
     /// Between a name and what it is.
     pub colon: &'static str,
@@ -65,6 +92,11 @@ impl Text {
     /// "name: value" as the language writes it.
     pub fn pair(&self, name: &str, value: impl Display) -> String {
         format!("{name}{}{value}", self.colon)
+    }
+
+    /// The offer to update to a version.
+    pub fn update_to(&self, version: &str) -> String {
+        self.update_to.replace("{}", version)
     }
 }
 
@@ -109,6 +141,25 @@ const EN: Text = Text {
     wheel_refused: "The mouse wheel can't be read, so it won't change the volume. Hotkeys and the menu still work.",
     use_extension: "On GNOME, use the volumemouse-rs extension for GNOME Shell instead of this program.",
     no_hotkeys: "This desktop offers programs no hotkeys",
+    updates: "Updates",
+    update_check: "Check automatically",
+    update_every: "Check every",
+    every_hour: "1 hour",
+    every_6_hours: "6 hours",
+    every_12_hours: "12 hours",
+    every_day: "1 day",
+    every_week: "1 week",
+    check_now: "Check now",
+    checking: "Checking for updates",
+    check_failed: "Could not check for updates",
+    up_to_date: "This is the latest version",
+    update_to: "Update to {}",
+    update_found: "A new version is available",
+    update_ready: "Click to install it and restart volumemouse-rs.",
+    updating: "Updating",
+    updated: "Updated",
+    update_failed: "Update failed",
+    open_downloads: "Open the download page",
     defaults: "Restore defaults",
     colon: ": ",
 };
@@ -154,6 +205,25 @@ const KO: Text = Text {
     wheel_refused: "마우스 휠을 읽을 수 없어 휠로 볼륨을 바꿀 수 없습니다. 단축키와 메뉴는 쓸 수 있습니다.",
     use_extension: "GNOME 에서는 이 프로그램 대신 GNOME Shell 확장 volumemouse-rs 를 쓰세요.",
     no_hotkeys: "이 데스크톱에서는 프로그램이 단축키를 쓸 수 없습니다",
+    updates: "업데이트",
+    update_check: "자동으로 확인",
+    update_every: "확인 간격",
+    every_hour: "1시간",
+    every_6_hours: "6시간",
+    every_12_hours: "12시간",
+    every_day: "1일",
+    every_week: "1주",
+    check_now: "지금 확인",
+    checking: "업데이트를 확인하고 있습니다",
+    check_failed: "업데이트를 확인하지 못했습니다",
+    up_to_date: "최신 버전입니다",
+    update_to: "{} 업데이트 설치",
+    update_found: "새 버전이 있습니다",
+    update_ready: "누르면 설치하고 volumemouse-rs 를 다시 시작합니다.",
+    updating: "업데이트하고 있습니다",
+    updated: "업데이트했습니다",
+    update_failed: "업데이트하지 못했습니다",
+    open_downloads: "다운로드 페이지 열기",
     defaults: "기본값으로",
     colon: ": ",
 };
@@ -199,6 +269,25 @@ const JA: Text = Text {
     wheel_refused: "マウス ホイールを読み取れないため、ホイールで音量を変更できません。ショートカット キーとメニューは使えます。",
     use_extension: "GNOME では、このプログラムの代わりに GNOME Shell 拡張機能 volumemouse-rs を使ってください。",
     no_hotkeys: "このデスクトップではショートカット キーを使えません",
+    updates: "アップデート",
+    update_check: "自動的に確認",
+    update_every: "確認の間隔",
+    every_hour: "1 時間",
+    every_6_hours: "6 時間",
+    every_12_hours: "12 時間",
+    every_day: "1 日",
+    every_week: "1 週間",
+    check_now: "今すぐ確認",
+    checking: "アップデートを確認しています",
+    check_failed: "アップデートを確認できませんでした",
+    up_to_date: "最新バージョンです",
+    update_to: "{} にアップデート",
+    update_found: "新しいバージョンがあります",
+    update_ready: "クリックするとインストールし、volumemouse-rs を再起動します。",
+    updating: "アップデートしています",
+    updated: "アップデートしました",
+    update_failed: "アップデートできませんでした",
+    open_downloads: "ダウンロード ページを開く",
     defaults: "既定値に戻す",
     colon: ": ",
 };
@@ -244,6 +333,25 @@ const ZH_CN: Text = Text {
     wheel_refused: "无法读取鼠标滚轮，因此不能用滚轮调节音量。快捷键和菜单仍可使用。",
     use_extension: "在 GNOME 上，请使用 GNOME Shell 扩展 volumemouse-rs 代替本程序。",
     no_hotkeys: "此桌面不支持程序使用快捷键",
+    updates: "更新",
+    update_check: "自动检查",
+    update_every: "检查间隔",
+    every_hour: "1 小时",
+    every_6_hours: "6 小时",
+    every_12_hours: "12 小时",
+    every_day: "1 天",
+    every_week: "1 周",
+    check_now: "立即检查",
+    checking: "正在检查更新",
+    check_failed: "无法检查更新",
+    up_to_date: "已是最新版本",
+    update_to: "更新到 {}",
+    update_found: "有新版本",
+    update_ready: "点击即可安装并重新启动 volumemouse-rs。",
+    updating: "正在更新",
+    updated: "已更新",
+    update_failed: "更新失败",
+    open_downloads: "打开下载页面",
     defaults: "恢复默认值",
     colon: ": ",
 };
@@ -289,6 +397,25 @@ const ZH_TW: Text = Text {
     wheel_refused: "無法讀取滑鼠滾輪，因此不能用滾輪調整音量。快速鍵和選單仍可使用。",
     use_extension: "在 GNOME 上，請改用 GNOME Shell 擴充套件 volumemouse-rs，不要使用本程式。",
     no_hotkeys: "此桌面環境不支援程式使用快速鍵",
+    updates: "更新",
+    update_check: "自動檢查",
+    update_every: "檢查間隔",
+    every_hour: "1 小時",
+    every_6_hours: "6 小時",
+    every_12_hours: "12 小時",
+    every_day: "1 天",
+    every_week: "1 週",
+    check_now: "立即檢查",
+    checking: "正在檢查更新",
+    check_failed: "無法檢查更新",
+    up_to_date: "已是最新版本",
+    update_to: "更新至 {}",
+    update_found: "有新版本",
+    update_ready: "按一下即可安裝並重新啟動 volumemouse-rs。",
+    updating: "正在更新",
+    updated: "已更新",
+    update_failed: "更新失敗",
+    open_downloads: "開啟下載頁面",
     defaults: "還原預設值",
     colon: ": ",
 };
@@ -334,6 +461,25 @@ const DE: Text = Text {
     wheel_refused: "Das Mausrad kann nicht gelesen werden und ändert die Lautstärke daher nicht. Tastenkombinationen und Menü funktionieren weiterhin.",
     use_extension: "Verwenden Sie unter GNOME statt dieses Programms die GNOME-Shell-Erweiterung volumemouse-rs.",
     no_hotkeys: "Dieser Desktop unterstützt keine Tastenkombinationen",
+    updates: "Updates",
+    update_check: "Automatisch suchen",
+    update_every: "Suchintervall",
+    every_hour: "1 Stunde",
+    every_6_hours: "6 Stunden",
+    every_12_hours: "12 Stunden",
+    every_day: "1 Tag",
+    every_week: "1 Woche",
+    check_now: "Jetzt suchen",
+    checking: "Suche nach Updates",
+    check_failed: "Suche nach Updates fehlgeschlagen",
+    up_to_date: "Dies ist die neueste Version",
+    update_to: "Update auf {}",
+    update_found: "Eine neue Version ist verfügbar",
+    update_ready: "Klicken Sie, um sie zu installieren und volumemouse-rs neu zu starten.",
+    updating: "Wird aktualisiert",
+    updated: "Aktualisiert",
+    update_failed: "Update fehlgeschlagen",
+    open_downloads: "Downloadseite öffnen",
     defaults: "Standardwerte wiederherstellen",
     colon: ": ",
 };
@@ -379,6 +525,25 @@ const FR: Text = Text {
     wheel_refused: "La molette de la souris ne peut pas être lue et ne changera donc pas le volume. Les raccourcis clavier et le menu fonctionnent toujours.",
     use_extension: "Sous GNOME, utilisez l'extension volumemouse-rs pour GNOME Shell au lieu de ce programme.",
     no_hotkeys: "Ce bureau ne propose pas de raccourcis aux programmes",
+    updates: "Mises à jour",
+    update_check: "Vérification auto",
+    update_every: "Intervalle",
+    every_hour: "1 heure",
+    every_6_hours: "6 heures",
+    every_12_hours: "12 heures",
+    every_day: "1 jour",
+    every_week: "1 semaine",
+    check_now: "Vérifier maintenant",
+    checking: "Recherche de mises à jour",
+    check_failed: "Échec de la recherche",
+    up_to_date: "Vous avez la dernière version",
+    update_to: "Installer {}",
+    update_found: "Une nouvelle version est disponible",
+    update_ready: "Cliquez pour l'installer et redémarrer volumemouse-rs.",
+    updating: "Mise à jour en cours",
+    updated: "Mise à jour effectuée",
+    update_failed: "Échec de la mise à jour",
+    open_downloads: "Page de téléchargement",
     defaults: "Rétablir les valeurs par défaut",
     colon: "\u{a0}: ",
 };
@@ -424,6 +589,25 @@ const ES: Text = Text {
     wheel_refused: "No se puede leer la rueda del ratón, así que no cambiará el volumen. Los atajos de teclado y el menú siguen funcionando.",
     use_extension: "En GNOME, use la extensión volumemouse-rs para GNOME Shell en lugar de este programa.",
     no_hotkeys: "Este escritorio no ofrece atajos a los programas",
+    updates: "Actualizaciones",
+    update_check: "Búsqueda auto",
+    update_every: "Intervalo",
+    every_hour: "1 hora",
+    every_6_hours: "6 horas",
+    every_12_hours: "12 horas",
+    every_day: "1 día",
+    every_week: "1 semana",
+    check_now: "Buscar ahora",
+    checking: "Buscando actualizaciones",
+    check_failed: "No se pudo buscar",
+    up_to_date: "Ya tiene la última versión",
+    update_to: "Actualizar a {}",
+    update_found: "Hay una nueva versión",
+    update_ready: "Haga clic para instalarla y reiniciar volumemouse-rs.",
+    updating: "Actualizando",
+    updated: "Actualizado",
+    update_failed: "Error al actualizar",
+    open_downloads: "Abrir página de descargas",
     defaults: "Restaurar valores predeterminados",
     colon: ": ",
 };
@@ -462,6 +646,14 @@ mod tests {
     }
 
     #[test]
+    fn an_offer_names_the_version() {
+        assert_eq!(of(Lang::En).update_to("0.3.1"), "Update to 0.3.1");
+        for t in Lang::ALL.map(of) {
+            assert_eq!(t.update_to.matches("{}").count(), 1, "{}", t.update_to);
+        }
+    }
+
+    #[test]
     fn every_text_is_set() {
         for t in Lang::ALL.map(of) {
             // No `..`, so a new field does not compile until it is here.
@@ -473,6 +665,9 @@ mod tests {
                 osd_size, osd_time, osd_color, hot_up, hot_down, hot_mute, hot_mic_mute,
                 hot_output, press_key, clear, hotkey_taken, output_device, microphone,
                 cannot_mute, wheel_refused, use_extension, no_hotkeys, defaults, colon,
+                updates, update_check, update_every, every_hour, every_6_hours, every_12_hours,
+                every_day, every_week, check_now, checking, check_failed, up_to_date, update_to,
+                update_found, update_ready, updating, updated, update_failed, open_downloads,
             } = *t;
             for s in [
                 version, step, osd, keep_mute, start, exit, settings, general, language,
@@ -482,6 +677,9 @@ mod tests {
                 osd_size, osd_time, osd_color, hot_up, hot_down, hot_mute, hot_mic_mute,
                 hot_output, press_key, clear, hotkey_taken, output_device, microphone,
                 cannot_mute, wheel_refused, use_extension, no_hotkeys, defaults, colon,
+                updates, update_check, update_every, every_hour, every_6_hours, every_12_hours,
+                every_day, every_week, check_now, checking, check_failed, up_to_date, update_to,
+                update_found, update_ready, updating, updated, update_failed, open_downloads,
             ] {
                 assert!(!s.is_empty());
             }

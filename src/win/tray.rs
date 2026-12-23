@@ -2,8 +2,8 @@
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    ShellExecuteW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW, ShellExecuteW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
@@ -22,6 +22,8 @@ use crate::outputs::Outputs;
 /// What a menu choice asks for.
 pub enum Choice {
     OpenPage,
+    Update,
+    OpenDownloads,
     OpenSettings,
     Step(u32),
     /// The output device at this place in the list.
@@ -32,11 +34,21 @@ pub enum Choice {
     Exit,
 }
 
+/// What the menu has of a new version.
+pub struct Update {
+    pub version: Option<String>,
+    pub installing: bool,
+    /// Whether the last try to install it failed.
+    pub failed: bool,
+}
+
 /// The tooltip, the same in every language.
 const TIP: &str = "volumemouse-rs";
 
 const ID_VERSION: u32 = 1;
 const ID_SETTINGS: u32 = 2;
+const ID_UPDATE: u32 = 3;
+const ID_DOWNLOADS: u32 = 4;
 const ID_STEP: u32 = 100;
 const ID_OSD: u32 = 200;
 const ID_START: u32 = 201;
@@ -72,9 +84,7 @@ impl Tray {
             hIcon: self.icon,
             ..Default::default()
         };
-        for (dst, src) in d.szTip.iter_mut().zip(TIP.encode_utf16()).take(127) {
-            *dst = src;
-        }
+        fill(&mut d.szTip, TIP);
         d
     }
 
@@ -86,6 +96,18 @@ impl Tray {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &d);
             let _ = Shell_NotifyIconW(NIM_ADD, &d);
+        }
+    }
+
+    /// Shows a notification. A click on it comes as NIN_BALLOONUSERCLICK.
+    pub fn notify(&self, title: &str, text: &str, warning: bool) {
+        let mut d = self.data();
+        d.uFlags |= NIF_INFO;
+        d.dwInfoFlags = if warning { NIIF_WARNING } else { NIIF_INFO };
+        fill(&mut d.szInfoTitle, title);
+        fill(&mut d.szInfo, text);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
         }
     }
 
@@ -108,15 +130,43 @@ impl Tray {
     }
 }
 
+/// Puts as much of `text` as fits into a field of zeros, which keeps a zero
+/// at its end.
+fn fill(field: &mut [u16], text: &str) {
+    let mut at = 0;
+    for c in text.chars() {
+        let end = at + c.len_utf16();
+        if end >= field.len() {
+            break;
+        }
+        c.encode_utf16(&mut field[at..end]);
+        at = end;
+    }
+}
+
 /// Shows the menu at the cursor and waits for a choice. Runs a modal loop
 /// that dispatches messages, so callers must hold no borrow of the app.
-pub fn menu(hwnd: HWND, now: config::Settings, starts: bool, outputs: &Outputs) -> Option<Choice> {
+pub fn menu(
+    hwnd: HWND,
+    now: config::Settings,
+    starts: bool,
+    outputs: &Outputs,
+    update: &Update,
+) -> Option<Choice> {
     let t = text(&now);
     let check = |on: bool| if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         let version = format!("{} {}", t.version, env!("CARGO_PKG_VERSION"));
         let _ = AppendMenuW(menu, MF_STRING, ID_VERSION as usize, &HSTRING::from(version));
+        if update.installing {
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, ID_UPDATE as usize, &HSTRING::from(t.updating));
+        } else if let Some(version) = &update.version {
+            let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE as usize, &HSTRING::from(t.update_to(version)));
+        }
+        if update.failed {
+            let _ = AppendMenuW(menu, MF_STRING, ID_DOWNLOADS as usize, &HSTRING::from(t.open_downloads));
+        }
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS as usize, &HSTRING::from(t.settings));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let steps = CreatePopupMenu().ok()?;
@@ -165,6 +215,8 @@ pub fn menu(hwnd: HWND, now: config::Settings, starts: bool, outputs: &Outputs) 
         let _ = DestroyMenu(menu);
         match id {
             ID_VERSION => Some(Choice::OpenPage),
+            ID_UPDATE => Some(Choice::Update),
+            ID_DOWNLOADS => Some(Choice::OpenDownloads),
             ID_SETTINGS => Some(Choice::OpenSettings),
             ID_OSD => Some(Choice::ToggleOsd),
             ID_KEEP_MUTE => Some(Choice::ToggleKeepMute),
@@ -179,9 +231,12 @@ pub fn menu(hwnd: HWND, now: config::Settings, starts: bool, outputs: &Outputs) 
     }
 }
 
-/// Opens the project page in the default browser.
-pub fn open_page() {
-    let url = HSTRING::from(env!("CARGO_PKG_REPOSITORY"));
+/// The page of the project.
+pub const PROJECT_PAGE: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// Opens a page in the default browser.
+pub fn open_page(url: &str) {
+    let url = HSTRING::from(url);
     unsafe {
         ShellExecuteW(None, w!("open"), &url, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
     }
@@ -221,5 +276,20 @@ fn make_icon() -> HICON {
     unsafe {
         CreateIconFromResourceEx(&image, true, 0x0003_0000, size as i32, size as i32, LR_DEFAULTCOLOR)
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_is_filled_up_to_its_last_zero() {
+        let mut field = [0; 4];
+        fill(&mut field, "abcdef");
+        assert_eq!(field, [97, 98, 99, 0]);
+        let mut field = [0; 4];
+        fill(&mut field, "ab\u{1f50a}");
+        assert_eq!(field, [97, 98, 0, 0]);
     }
 }

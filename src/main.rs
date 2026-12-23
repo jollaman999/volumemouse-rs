@@ -23,6 +23,7 @@ mod text;
 #[cfg(any(windows, test))]
 mod turn;
 mod ui;
+mod update;
 #[cfg_attr(any(target_os = "linux", target_os = "macos"), allow(dead_code))]
 mod wheel;
 #[cfg(windows)]
@@ -35,6 +36,8 @@ fn main() {
     } else {
         win::run();
     }
+    #[cfg(windows)]
+    update::settle();
     #[cfg(target_os = "macos")]
     if std::env::args().any(|arg| arg == "--settings") {
         mac::open_settings();

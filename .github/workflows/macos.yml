@@ -1,0 +1,63 @@
+name: macOS
+
+on:
+  push:
+    branches: [main, "wip/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustc -vV
+          sw_vers
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: make mac
+      - name: The app starts
+        run: |
+          set -x
+          app=dist/volumemouse-rs.app/Contents
+          lipo -archs $app/MacOS/volumemouse-rs
+          plutil -p $app/Info.plist
+          open dist/volumemouse-rs.app
+          sleep 5
+          pgrep -x volumemouse-rs
+          open -n dist/volumemouse-rs.app --args --settings
+          sleep 5
+          mkdir -p shots
+          screencapture -x shots/settings.png
+          test "$(pgrep -x volumemouse-rs | wc -l)" -eq 2
+          pkill -x volumemouse-rs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.os }}
+          path: shots
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'macos-15'
+        with:
+          name: volumemouse-rs-mac
+          path: dist/volumemouse-rs-mac.zip
+          if-no-files-found: error

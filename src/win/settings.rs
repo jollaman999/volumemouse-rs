@@ -12,7 +12,6 @@ use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
-use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
     REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
@@ -23,18 +22,21 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, UnregisterHotKey, VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsIconic, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow,
-    ShowWindow,
+    FindWindowW, IsIconic, PostMessageW, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
+    SetForegroundWindow, ShowWindow,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use super::hotkeys;
+use super::{hotkeys, tray};
 use crate::config::{Settings, Value};
 use crate::hotkey::Hotkey;
 use crate::lang::{self, Lang};
 use crate::ui::{self, FontFile, Host};
+use crate::update::{self, Store};
 
 const KEY: PCWSTR = w!("Software\\volumemouse-rs");
+const UPDATE_LOOKED: PCWSTR = w!("UpdateLooked");
+const UPDATE_TOLD: PCWSTR = w!("UpdateTold");
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("volumemouse-rs");
 
@@ -53,6 +55,31 @@ pub fn save(settings: &Settings) {
             Value::Number(v) => write(KEY, name, REG_DWORD, &v.to_le_bytes()),
             Value::Text(t) => write_string(KEY, name, &t),
         }
+    }
+}
+
+/// What the search for new versions keeps, next to the settings.
+pub struct Stored;
+
+impl Store for Stored {
+    fn settings(&self) -> Settings {
+        load()
+    }
+
+    fn looked(&self) -> Option<u64> {
+        read_string(KEY, UPDATE_LOOKED)?.parse().ok()
+    }
+
+    fn set_looked(&self, unix_seconds: u64) {
+        write_string(KEY, UPDATE_LOOKED, &unix_seconds.to_string());
+    }
+
+    fn told(&self) -> Option<String> {
+        read_string(KEY, UPDATE_TOLD)
+    }
+
+    fn set_told(&self, version: &str) {
+        write_string(KEY, UPDATE_TOLD, version);
     }
 }
 
@@ -83,9 +110,7 @@ pub fn set_start_at_sign_in(on: bool) {
 
 /// This exe's path in quotes, as the Run value holds it.
 fn exe_command() -> Option<String> {
-    let mut buf = vec![0u16; 32768];
-    let len = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;
-    (len > 0 && len < buf.len()).then(|| format!("\"{}\"", String::from_utf16_lossy(&buf[..len])))
+    update::locate().ok().map(|exe| format!("\"{}\"", exe.display()))
 }
 
 fn read_dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {
@@ -153,9 +178,17 @@ fn write(key: PCWSTR, name: PCWSTR, kind: REG_VALUE_TYPE, data: &[u8]) {
     }
 }
 
+/// Starts the exe that is now where this one was started from. It waits for
+/// this program to end, see [`super::REPLACE`].
+pub fn start_replacement() -> Result<(), String> {
+    let exe = update::locate().map_err(|e| e.to_string())?;
+    let started = std::process::Command::new(exe).arg(super::REPLACE).spawn();
+    started.map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Starts the settings window in a process of its own.
 pub fn start_window() {
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = update::locate() {
         let _ = std::process::Command::new(exe).arg("--settings").spawn();
     }
 }
@@ -279,6 +312,18 @@ impl Host for Windows {
 
     fn lend_hotkeys(&self, on: bool) {
         tell(super::WM_LEND, usize::from(on));
+    }
+
+    fn restart_running(&self) {
+        unsafe {
+            if let Ok(hwnd) = FindWindowW(super::CLASS, PCWSTR::null()) {
+                let _ = PostMessageW(Some(hwnd), super::WM_REPLACED, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    fn open_page(&self, url: &str) {
+        tray::open_page(url);
     }
 }
 

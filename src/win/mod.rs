@@ -15,10 +15,14 @@ mod settings;
 mod speaker;
 mod taskbar;
 mod tray;
+mod updates;
 
 use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -28,10 +32,11 @@ use windows::Win32::UI::Input::{
     RAWINPUTDEVICE, RAWINPUTHEADER, RAWMOUSE, RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEMOUSE,
     RegisterRawInputDevices,
 };
+use windows::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessagePos, GetMessageTime,
-    GetMessageW, GetSystemMetrics, KillTimer, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage,
-    RI_MOUSE_WHEEL, RegisterClassW, RegisterWindowMessageW, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
+    GetMessageW, GetSystemMetrics, KillTimer, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW,
+    PostQuitMessage, RI_MOUSE_WHEEL, RegisterClassW, RegisterWindowMessageW, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
     SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetTimer, TranslateMessage,
     WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_INPUT, WM_LBUTTONUP, WM_MBUTTONUP,
     WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_TOOLWINDOW,
@@ -39,12 +44,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-
 use crate::config::{OsdStyle, Settings};
 use crate::outputs::{Output, Roles};
 use crate::text::{self, Text};
 use crate::turn::{Turn, Turns, Went};
 use crate::ui::keys::Slot;
+use crate::update::RELEASES_PAGE;
 use crate::wheel::Accum;
 
 /// The text in the language chosen, or else that of Windows.
@@ -63,6 +68,12 @@ const WM_LEND: u32 = WM_APP + 5;
 /// Asks for the hotkeys another program has, as [`hotkeys::Hotkeys::taken`]
 /// gives them.
 const WM_MISSING: u32 = WM_APP + 6;
+/// The settings window put a new version in this program's place.
+const WM_REPLACED: u32 = WM_APP + 8;
+
+/// The argument that has a new version wait for the old one to end.
+const REPLACE: &str = "--replace";
+const REPLACE_WAIT: Duration = Duration::from_secs(10);
 
 /// For [`App::turns_due`].
 const TURN_TIMER: usize = 5;
@@ -87,6 +98,7 @@ struct App {
     osd: osd::Osd,
     hotkeys: hotkeys::Hotkeys,
     roles: Roles,
+    updates: updates::Updates,
     taskbar_created: u32,
 }
 
@@ -94,6 +106,8 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     /// The stored settings changed and are still to be read.
     static STALE: Cell<bool> = const { Cell::new(false) };
+    /// Whether there was news of a new version while the app was in use.
+    static LATE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Runs `f` on the app unless it is already in use further up the stack
@@ -106,6 +120,9 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
         let r = f(app);
         while STALE.take() {
             app.reload();
+        }
+        if LATE.take() {
+            let _ = unsafe { PostMessageW(Some(app.hwnd), updates::WM_UPDATE, WPARAM(0), LPARAM(0)) };
         }
         Some(r)
     })
@@ -137,14 +154,32 @@ pub fn run() {
     }
 }
 
+/// Whether no other copy runs in this user session. If so, none can start
+/// until this process ends, which closes the handle.
+fn only_one() -> Result<bool> {
+    unsafe {
+        let mutex = CreateMutexW(None, false, w!("Local\\volumemouse-rs"))?;
+        let first = GetLastError() != ERROR_ALREADY_EXISTS;
+        if !first {
+            CloseHandle(mutex)?;
+        }
+        Ok(first)
+    }
+}
+
 fn start() -> Result<()> {
     unsafe {
-        // One copy per user session; a second start just leaves. The
-        // handle stays open until the process ends.
-        CreateMutexW(None, false, w!("Local\\volumemouse-rs"))?;
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            std::process::exit(0);
+        // One copy per user session; a second start just leaves, unless it
+        // is there to replace the first.
+        let replaces = std::env::args().any(|arg| arg == REPLACE);
+        let until = Instant::now() + if replaces { REPLACE_WAIT } else { Duration::ZERO };
+        while !only_one()? {
+            if Instant::now() >= until {
+                std::process::exit(0);
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
+        crate::update::clean_old();
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
 
         let instance = GetModuleHandleW(PCWSTR::null())?.into();
@@ -193,10 +228,14 @@ fn start() -> Result<()> {
             osd: osd::Osd::new(instance)?,
             hotkeys: hotkeys::Hotkeys::new(hwnd),
             roles: Roles::default(),
+            updates: updates::Updates::new(hwnd),
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
         app.tray.add();
         app.hotkeys.follow(&app.settings);
+        if replaces {
+            app.message(text(&app.settings).updated);
+        }
         APP.with(|a| *a.borrow_mut() = Some(app));
     }
     Ok(())
@@ -221,6 +260,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 show_menu(hwnd);
             } else if event == WM_MBUTTONUP {
                 with_app(|app| app.run(Slot::Mute));
+            } else if event == NIN_BALLOONUSERCLICK {
+                with_app(|app| {
+                    if app.updates.clicked() {
+                        app.message(text(&app.settings).updating);
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        updates::WM_UPDATE | WM_REPLACED => {
+            if msg == WM_REPLACED {
+                updates::replaced();
+            }
+            match with_app(|app| app.updates.heard(&app.tray, text(&app.settings))) {
+                Some(true) => restart(hwnd),
+                Some(false) => {}
+                None => LATE.set(true),
             }
             LRESULT(0)
         }
@@ -375,6 +431,7 @@ impl App {
     fn reload(&mut self) {
         self.settings = settings::load();
         self.follow();
+        self.updates.settings_changed();
     }
 
     /// Has everything take on changed settings.
@@ -560,17 +617,38 @@ fn osd_action(action: osd::Action) {
     });
 }
 
+/// Ends this program and has the new version in its place go on. The icon
+/// goes with the window.
+fn restart(hwnd: HWND) {
+    match settings::start_replacement() {
+        Ok(()) => {
+            let _ = unsafe { DestroyWindow(hwnd) };
+        }
+        Err(e) => {
+            with_app(|app| app.updates.not_started(&app.tray, text(&app.settings), &e));
+        }
+    }
+}
+
 fn show_menu(hwnd: HWND) {
-    let Some(now) = with_app(|app| app.settings) else {
+    let Some((now, new)) = with_app(|app| (app.settings, app.updates.menu())) else {
         return;
     };
     // No borrow held here: the menu's modal loop dispatches WM_INPUT.
     let outputs = devices::outputs().unwrap_or_default();
-    let Some(choice) = tray::menu(hwnd, now, settings::starts_at_sign_in(), &outputs) else {
+    let Some(choice) = tray::menu(hwnd, now, settings::starts_at_sign_in(), &outputs, &new) else {
         return;
     };
     match choice {
-        tray::Choice::OpenPage => tray::open_page(),
+        tray::Choice::OpenPage => tray::open_page(tray::PROJECT_PAGE),
+        tray::Choice::Update => {
+            with_app(|app| {
+                if app.updates.install() {
+                    app.message(text(&app.settings).updating);
+                }
+            });
+        }
+        tray::Choice::OpenDownloads => tray::open_page(RELEASES_PAGE),
         tray::Choice::OpenSettings => settings::start_window(),
         tray::Choice::Step(step) => update(|app| app.settings.step = step),
         tray::Choice::Output(i) => {

@@ -13,6 +13,8 @@ pub const STEP_RANGE: RangeInclusive<u32> = 1..=20;
 pub const MAX_VOLUME_RANGE: RangeInclusive<u32> = 10..=100;
 pub const OSD_SIZE_RANGE: RangeInclusive<u32> = 75..=200;
 pub const OSD_MS_RANGE: RangeInclusive<u32> = 500..=5000;
+/// The choices of hours between two looks for a new version.
+pub const UPDATE_HOURS: [u32; 5] = [1, 6, 12, 24, 168];
 const COLOR_RANGE: RangeInclusive<u32> = 0..=0xff_ffff;
 
 /// What the OSD draws. The numbers are the stored ones.
@@ -68,6 +70,10 @@ pub struct Settings {
     pub hot_output: Option<Hotkey>,
     /// None for the language of the OS.
     pub language: Option<Lang>,
+    /// Whether to look for new versions without being asked.
+    pub update_check: bool,
+    /// One of [`UPDATE_HOURS`].
+    pub update_hours: u32,
 }
 
 impl Default for Settings {
@@ -88,6 +94,8 @@ impl Default for Settings {
             hot_mic_mute: None,
             hot_output: None,
             language: None,
+            update_check: true,
+            update_hours: 6,
         }
     }
 }
@@ -143,11 +151,15 @@ impl Settings {
             hot_mic_mute: hotkey("HotMicMute"),
             hot_output: hotkey("HotOutput"),
             language: text("Language").and_then(|t| Lang::from_code(&t)),
+            update_check: within("UpdateCheck", 0..=1, u32::from(default.update_check)) != 0,
+            update_hours: number("UpdateHours")
+                .filter(|hours| UPDATE_HOURS.contains(hours))
+                .unwrap_or(default.update_hours),
         }
     }
 
     /// Every setting by name, for a store to keep.
-    pub fn values(&self) -> [(&'static str, Value); 15] {
+    pub fn values(&self) -> [(&'static str, Value); 17] {
         let hotkey = |h: Option<Hotkey>| Value::Text(h.map(|h| h.to_string()).unwrap_or_default());
         [
             ("Step", Value::Number(self.step)),
@@ -165,6 +177,8 @@ impl Settings {
             ("HotMicMute", hotkey(self.hot_mic_mute)),
             ("HotOutput", hotkey(self.hot_output)),
             ("Language", Value::Text(self.language.map_or("", Lang::code).to_string())),
+            ("UpdateCheck", Value::Number(u32::from(self.update_check))),
+            ("UpdateHours", Value::Number(self.update_hours)),
         ]
     }
 
@@ -211,6 +225,7 @@ mod tests {
         assert_eq!((s.osd_style, s.osd_place), (OsdStyle::Horizontal, OsdPlace::Taskbar));
         assert_eq!((s.osd_size, s.osd_ms, s.osd_color), (100, 1200, 0x0078d4));
         assert_eq!(s.hot_up, None);
+        assert_eq!((s.update_check, s.update_hours), (true, 6));
     }
 
     #[test]
@@ -231,6 +246,8 @@ mod tests {
             hot_mic_mute: Hotkey::parse("Shift+Win+M"),
             hot_output: Hotkey::parse("Ctrl+]"),
             language: Some(Lang::ZhTw),
+            update_check: false,
+            update_hours: 168,
         };
         assert!(s.hot_up.is_some() && s.hot_down.is_some() && s.hot_mute.is_some());
         assert!(s.hot_mic_mute.is_some() && s.hot_output.is_some());
@@ -285,6 +302,18 @@ mod tests {
         for step in STEPS {
             assert_eq!(read_number("Step", step).step, step);
         }
+    }
+
+    #[test]
+    fn update_hours_are_among_the_choices() {
+        for hours in UPDATE_HOURS {
+            assert_eq!(read_number("UpdateHours", hours).update_hours, hours);
+        }
+        for hours in [0, 2, 169, u32::MAX] {
+            assert_eq!(read_number("UpdateHours", hours).update_hours, 6);
+        }
+        assert!(!read_number("UpdateCheck", 0).update_check);
+        assert!(read_number("UpdateCheck", 2).update_check);
     }
 
     #[test]

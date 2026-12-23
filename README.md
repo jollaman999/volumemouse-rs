@@ -20,12 +20,13 @@ system volume goes up or down. The wheel anywhere else is left alone.
 
 ## Small and light
 
-- On Windows it is one `volumemouse-rs.exe` of about 7 MB, most of it the
+- On Windows it is one `volumemouse-rs.exe` of about 8 MB, most of it the
   settings window. Nothing to install and no runtime: it uses only DLLs that
   come with Windows.
 - The settings window is a process of its own and ends when you close it, so
   it takes no memory otherwise.
-- On Windows it creates no files: the settings are values in the registry.
+- On Windows it creates no files besides those of an [update](#updates): the
+  settings are values in the registry.
 
 ## No hook in the way
 
@@ -57,6 +58,7 @@ Run `volumemouse-rs.exe`. A speaker icon appears in the notification area.
 Click it for the menu, or click it with the middle button to mute:
 
 - **Version**: the version; click it to open this page
+- **Update to** a version: there when a new one is out; see [Updates](#updates)
 - **Volume step**: 1, 2 (default), 5 or 10 percent per wheel notch
 - **Show the volume**: a small bar near the cursor for a moment after a change.
   Click or drag the bar to set the volume, click the speaker to mute or
@@ -83,11 +85,39 @@ Click it for the menu, or click it with the middle button to mute:
   another program uses is shown in red, and works within a few seconds after
   that program lets go of it. Windows keeps F12 alone for debuggers, but F12
   with Ctrl, Alt or Shift works
+- **Updates**: the version, a button to look for a new one, and whether and how
+  often volumemouse-rs looks by itself
 
 Changes apply at once. On Windows the settings are kept in
 `HKCU\Software\volumemouse-rs`. The language follows the system, or is
 chosen under General: English, Korean, Japanese, Simplified Chinese,
 Traditional Chinese, German, French or Spanish.
+
+### Updates
+
+volumemouse-rs asks GitHub for the latest release shortly after it starts and
+every 6 hours, or every hour, 12 hours, day or week. The settings window looks
+too when it opens. A new version is announced once and then offered in the
+menu and the settings window. Nothing is downloaded or installed until you
+click it. macOS shows no notification, only the offers.
+
+An update downloads the file for your system from the release over HTTPS,
+checks its SHA-256 against the release's `SHA256SUMS`, puts it in place of the
+program and starts it again. If anything fails, the program stays as it was and
+you can open the download page. The files are not signed, so the check does not
+protect you if the release on GitHub itself is tampered with.
+
+This is the only thing volumemouse-rs uses the internet for, and it sends
+nothing but the request, which names its version. To turn it off, uncheck
+**Check automatically** under Updates in the settings; it then connects only
+when you click **Check now** or an update.
+
+- Version 0.2.0 and older do not look for updates: download the new version by
+  hand once.
+- The GNOME extension only tells you of a new version and opens the download
+  page, from which you install it as below. Its settings have **Check now** too.
+- The program's folder has to be writable for you, and on macOS the program
+  has to run from `volumemouse-rs.app`.
 
 ### GNOME
 
@@ -175,9 +205,10 @@ and the mingw-w64 toolchain:
 ```sh
 make image     # once: the container image
 make windows   # dist/volumemouse-rs.exe
-make linux     # dist/volumemouse-rs-linux-x86_64.tar.gz
+make linux     # dist/volumemouse-rs-linux-x86_64.tar.gz, and the program alone for updates
 make test      # unit tests
 make -C gnome all   # the GNOME extension's tests and archive; needs gjs, glib-compile-schemas and zip
+make sums      # dist/SHA256SUMS, once all files of a release are in dist
 make lock      # update Cargo.lock
 ```
 

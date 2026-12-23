@@ -106,6 +106,10 @@ fn info_plist() -> String {
 		<string>ko</string>
 		<string>ja</string>
 		<string>zh-Hans</string>
+		<string>zh-Hant</string>
+		<string>de</string>
+		<string>fr</string>
+		<string>es</string>
 	</array>
 	<key>LSMinimumSystemVersion</key>
 	<string>{MACOS_MINIMUM}</string>
