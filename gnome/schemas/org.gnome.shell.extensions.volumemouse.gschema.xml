@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <enum id="org.gnome.shell.extensions.volumemouse.osd-style">
+    <value nick="off" value="0"/>
+    <value nick="horizontal" value="1"/>
+    <value nick="vertical" value="2"/>
+    <value nick="number" value="3"/>
+  </enum>
+  <enum id="org.gnome.shell.extensions.volumemouse.osd-last">
+    <value nick="horizontal" value="1"/>
+    <value nick="vertical" value="2"/>
+    <value nick="number" value="3"/>
+  </enum>
+  <enum id="org.gnome.shell.extensions.volumemouse.osd-place">
+    <value nick="top-bar" value="0"/>
+    <value nick="bottom" value="1"/>
+    <value nick="top" value="2"/>
+    <value nick="center" value="3"/>
+  </enum>
+  <schema id="org.gnome.shell.extensions.volumemouse" path="/org/gnome/shell/extensions/volumemouse/">
+    <key name="step" type="u">
+      <range min="1" max="20"/>
+      <default>2</default>
+      <summary>Percent per wheel notch</summary>
+    </key>
+    <key name="keep-mute" type="b">
+      <default>true</default>
+      <summary>Whether raising the volume leaves the user's mute on</summary>
+    </key>
+    <key name="max-volume" type="u">
+      <range min="10" max="100"/>
+      <default>100</default>
+      <summary>The highest percent the extension raises the volume to</summary>
+    </key>
+    <key name="osd-style" enum="org.gnome.shell.extensions.volumemouse.osd-style">
+      <default>'horizontal'</default>
+      <summary>What the volume window draws</summary>
+    </key>
+    <key name="osd-last" enum="org.gnome.shell.extensions.volumemouse.osd-last">
+      <default>'horizontal'</default>
+      <summary>The style when last not off, for the menu to bring back</summary>
+    </key>
+    <key name="osd-place" enum="org.gnome.shell.extensions.volumemouse.osd-place">
+      <default>'top-bar'</default>
+      <summary>Where the volume window shows</summary>
+    </key>
+    <key name="osd-size" type="u">
+      <range min="75" max="200"/>
+      <default>100</default>
+      <summary>Percent of the volume window's normal size</summary>
+    </key>
+    <key name="osd-ms" type="u">
+      <range min="500" max="5000"/>
+      <default>1200</default>
+      <summary>How long the volume window stays, in milliseconds</summary>
+    </key>
+    <key name="osd-color" type="u">
+      <range min="0" max="16777215"/>
+      <default>0x0078d4</default>
+      <summary>The bar's color, 0xRRGGBB</summary>
+    </key>
+    <key name="volumemouse-up" type="as">
+      <default>[]</default>
+      <summary>Hotkey to raise the volume</summary>
+    </key>
+    <key name="volumemouse-down" type="as">
+      <default>[]</default>
+      <summary>Hotkey to lower the volume</summary>
+    </key>
+    <key name="volumemouse-mute" type="as">
+      <default>[]</default>
+      <summary>Hotkey to mute or unmute</summary>
+    </key>
+    <key name="volumemouse-mic-mute" type="as">
+      <default>[]</default>
+      <summary>Hotkey to mute or unmute the microphone</summary>
+    </key>
+    <key name="volumemouse-next-output" type="as">
+      <default>[]</default>
+      <summary>Hotkey to switch to the next output device</summary>
+    </key>
+  </schema>
+</schemalist>

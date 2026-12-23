@@ -1,0 +1,9 @@
+{
+    "uuid": "volumemouse@jollaman999.github.io",
+    "name": "volumemouse",
+    "description": "Control the volume with the mouse wheel over the top bar.",
+    "url": "https://github.com/jollaman999/volumemouse-rs",
+    "version-name": "0.3.0",
+    "settings-schema": "org.gnome.shell.extensions.volumemouse",
+    "shell-version": ["50", "51"]
+}

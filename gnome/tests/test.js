@@ -1,0 +1,161 @@
+// Tests of the modules that need no GNOME Shell. Run by `make test`.
+
+import GLib from 'gi://GLib';
+import System from 'system';
+
+import {ALL, forLanguages} from '../text.js';
+import {Accum, capped, nextMute, nextPercent, percent, percentAt} from '../wheel.js';
+
+let failed = 0;
+
+function eq(got, want, what = '') {
+    const [g, w] = [JSON.stringify(got), JSON.stringify(want)];
+    if (g !== w)
+        throw new Error(`${what} got ${g}, want ${w}`);
+}
+
+function test(name, run) {
+    try {
+        run();
+        print(`ok ${name}`);
+    } catch (e) {
+        failed++;
+        print(`FAILED ${name}: ${e.message}\n${e.stack}`);
+    }
+}
+
+// The cases of src/wheel.rs.
+
+test('whole notches', () => {
+    const a = new Accum();
+    eq(a.feed(120), 1);
+    eq(a.feed(-240), -2);
+    eq(a.feed(360), 3);
+});
+
+test('partial deltas add up', () => {
+    const a = new Accum();
+    eq([40, 40, 40, 100, 100].map(d => a.feed(d)), [0, 0, 1, 0, 1]);
+});
+
+test('fractions add up', () => {
+    const a = new Accum();
+    const third = 0.1 * 120;
+    let up = 0;
+    for (let i = 0; i < 1000; i++)
+        up += a.feed(third);
+    eq(up, 100);
+    let down = 0;
+    for (let i = 0; i < 30; i++)
+        down += a.feed(-120 / 3);
+    eq(down, -10);
+    eq(a.feed(-0), 0);
+});
+
+test('reversing drops the rest', () => {
+    const a = new Accum();
+    eq([100, -60, -60].map(d => a.feed(d)), [0, 0, -1]);
+});
+
+test('reset drops the rest', () => {
+    const a = new Accum();
+    a.feed(100);
+    a.reset();
+    eq(a.feed(100), 0);
+});
+
+test('levels', () => {
+    eq(nextPercent(percent(0.50), 1, 2), 52);
+    eq(nextPercent(percent(0.50), -3, 2), 44);
+    eq(nextPercent(percent(0.99), 1, 2), 100);
+    eq(nextPercent(percent(0.01), -1, 2), 0);
+    // A level set elsewhere between percents rounds first.
+    eq(nextPercent(percent(0.4249), 1, 5), 47);
+    // Amplified by GNOME.
+    eq(nextPercent(percent(1.3), 1, 2), 130);
+    eq(nextPercent(percent(1.3), -1, 2), 128);
+});
+
+test('no drift', () => {
+    let l = 0;
+    for (let i = 0; i < 50; i++)
+        l = nextPercent(percent(l / 100), 1, 2);
+    eq(l, 100);
+    for (let i = 0; i < 25; i++)
+        l = nextPercent(percent(l / 100), -1, 2);
+    eq(l, 50);
+});
+
+test('highest volume', () => {
+    eq(capped(48, 53, 50), 50);
+    eq(capped(50, 52, 50), 50);
+    eq(capped(48, 50, 50), 50);
+    // Already above it.
+    eq(capped(70, 72, 50), 70);
+    eq(capped(70, 68, 50), 68);
+    eq(capped(70, 0, 50), 0);
+    eq(capped(20, 100, 100), 100);
+});
+
+test('slider positions', () => {
+    eq(percentAt(46, 46, 170), 0);
+    eq(percentAt(108, 46, 170), 50);
+    eq(percentAt(170, 46, 170), 100);
+    // Dragged past the ends, also off the window.
+    eq(percentAt(-500, 46, 170), 0);
+    eq(percentAt(5000, 46, 170), 100);
+    eq(percentAt(10, 10, 10), 0);
+    // A vertical bar, its places negated.
+    eq(percentAt(-170, -170, -46), 0);
+    eq(percentAt(-46, -170, -46), 100);
+});
+
+test('mute at zero', () => {
+    const off = {on: false, byZero: false};
+    const user = {on: true, byZero: false};
+    const zero = {on: true, byZero: true};
+    for (const keep of [true, false]) {
+        eq(nextMute(off, 2, 0, false, keep), zero);
+        eq(nextMute(zero, 0, 0, false, keep), zero);
+        eq(nextMute(zero, 0, 2, true, keep), off);
+        eq(nextMute(off, 4, 2, false, keep), off);
+        eq(nextMute(off, 2, 4, true, keep), off);
+        // Muted by the user before it reached 0.
+        eq(nextMute(user, 2, 0, false, keep), user);
+    }
+    eq(nextMute(user, 0, 2, true, true), user);
+    eq(nextMute(user, 0, 2, true, false), off);
+    eq(nextMute(user, 100, 100, true, false), off);
+    // Raised elsewhere while muted: from then on the user's mute.
+    eq(nextMute(zero, 30, 32, true, true), user);
+});
+
+test('languages', () => {
+    eq(forLanguages(['ko_KR.UTF-8', 'ko_KR', 'ko', 'C']).settings, ALL.KO.settings);
+    eq(forLanguages(['ja_JP.UTF-8', 'ja', 'C']).settings, ALL.JA.settings);
+    eq(forLanguages(['zh_CN', 'zh', 'C']).settings, ALL.ZH_CN.settings);
+    eq(forLanguages(['zh_TW.UTF-8']).settings, ALL.ZH_CN.settings);
+    eq(forLanguages(['en_US.UTF-8', 'en', 'C']).settings, ALL.EN.settings);
+    eq(forLanguages(['de_DE', 'de', 'C']).settings, ALL.EN.settings);
+    eq(forLanguages([]).settings, ALL.EN.settings);
+});
+
+test('the words are those of src/text.rs', () => {
+    const [file] = GLib.filename_from_uri(import.meta.url);
+    const path = GLib.build_filenamev([GLib.path_get_dirname(file), '..', '..', 'src', 'text.rs']);
+    const source = new TextDecoder().decode(GLib.file_get_contents(path)[1]);
+    for (const [lang, words] of Object.entries(ALL)) {
+        const block = source.split(`const ${lang}: Text = Text {`)[1].split('\n};')[0];
+        const rust = Object.fromEntries([...block.matchAll(/(\w+):\s*"(.*?)",/g)].map(
+            ([, name, word]) => [name.replace(/_(.)/g, (_, c) => c.toUpperCase()), word]));
+        for (const [name, word] of Object.entries(words)) {
+            if (name === 'placeTopBar')
+                eq(word !== '', true, `${lang}.${name}`);
+            else
+                eq(word, rust[name], `${lang}.${name}`);
+        }
+    }
+});
+
+if (failed)
+    System.exit(1);

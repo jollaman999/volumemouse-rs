@@ -1,0 +1,235 @@
+// The settings window.
+
+import Adw from 'gi://Adw';
+import Gdk from 'gi://Gdk';
+import Gio from 'gi://Gio';
+import GObject from 'gi://GObject';
+import Gtk from 'gi://Gtk';
+
+import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+
+import {text} from './text.js';
+
+const isFunctionKey = keyval => keyval >= Gdk.KEY_F1 && keyval <= Gdk.KEY_F35;
+
+/** Where GNOME keeps its own hotkeys. */
+const GNOME_KEYS = [
+    'org.gnome.desktop.wm.keybindings',
+    'org.gnome.shell.keybindings',
+    'org.gnome.mutter.keybindings',
+    'org.gnome.mutter.wayland.keybindings',
+    'org.gnome.settings-daemon.plugins.media-keys',
+];
+
+/** Whether GNOME uses the hotkey, which then may do nothing here. */
+function usedByGnome(accel) {
+    const wanted = Gtk.accelerator_parse(accel).join();
+    const source = Gio.SettingsSchemaSource.get_default();
+    return GNOME_KEYS.some(id => {
+        const schema = source.lookup(id, true);
+        if (!schema)
+            return false;
+        const settings = new Gio.Settings({settings_schema: schema});
+        return schema.list_keys().some(key =>
+            schema.get_key(key).get_value_type().dup_string() === 'as' &&
+            settings.get_strv(key).some(a => a && Gtk.accelerator_parse(a).join() === wanted));
+    });
+}
+
+/** A hotkey's row: a click waits for a key, Escape gives up, the button clears it. */
+const HotkeyRow = GObject.registerClass(
+class VolumemouseHotkeyRow extends Adw.ActionRow {
+    /** `others` are the keys of the other hotkeys. */
+    constructor(settings, key, title, others) {
+        super({title, activatable: true});
+        this._settings = settings;
+        this._key = key;
+        this._others = others;
+
+        this._label = new Gtk.Label({valign: Gtk.Align.CENTER, css_classes: ['dim-label']});
+        this.add_suffix(this._label);
+        this._clear = new Gtk.Button({
+            icon_name: 'edit-clear-symbolic',
+            tooltip_text: text().clear,
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+        });
+        this._clear.connect('clicked', () => {
+            this._wait(false);
+            settings.set_strv(key, []);
+        });
+        this.add_suffix(this._clear);
+
+        const keys = new Gtk.EventControllerKey({propagation_phase: Gtk.PropagationPhase.CAPTURE});
+        keys.connect('key-pressed', (_c, _keyval, keycode, state) => this._pressed(keycode, state));
+        this.add_controller(keys);
+        const focus = new Gtk.EventControllerFocus();
+        focus.connect('leave', () => {
+            // GNOME asks in a dialog of its own whether the window may get
+            // every key: the wait goes on after it.
+            if (this.get_root()?.is_active)
+                this._wait(false);
+        });
+        this.add_controller(focus);
+
+        this.connect('activated', () => {
+            this.grab_focus();
+            this._wait(true);
+        });
+        settings.connect(`changed::${key}`, () => this._sync());
+        this._sync();
+    }
+
+    _sync() {
+        const [accel] = this._settings.get_strv(this._key);
+        const [ok, keyval, mods] = accel ? Gtk.accelerator_parse(accel) : [false];
+        this._label.label = this._waiting
+            ? text().pressKey : ok ? Gtk.accelerator_get_label(keyval, mods) : '';
+        this._clear.sensitive = Boolean(accel);
+        this.subtitle = ok && usedByGnome(accel) ? text().hotkeyTaken : '';
+    }
+
+    _wait(on) {
+        if (Boolean(this._waiting) === on)
+            return;
+        this._waiting = on;
+        // So a key GNOME itself uses arrives here.
+        const surface = this.get_native()?.get_surface();
+        if (on)
+            surface?.inhibit_system_shortcuts(null);
+        else
+            surface?.restore_system_shortcuts();
+        this._sync();
+    }
+
+    _pressed(keycode, state) {
+        if (!this._waiting)
+            return Gdk.EVENT_PROPAGATE;
+        // The key without Shift and in the first layout, as Mutter matches it.
+        const [found, key] = this.get_display().translate_key(keycode, 0, 0);
+        const keyval = Gdk.keyval_to_lower(key);
+        const mods = state & Gtk.accelerator_get_default_mod_mask();
+        if (!found || !Gtk.accelerator_valid(keyval, mods))
+            return Gdk.EVENT_STOP;
+        if (keyval === Gdk.KEY_Escape && !mods) {
+            this._wait(false);
+            return Gdk.EVENT_STOP;
+        }
+        // Without a modifier it would take the key from every program.
+        if (!mods && !isFunctionKey(keyval))
+            return Gdk.EVENT_STOP;
+        const accel = Gtk.accelerator_name(keyval, mods);
+        for (const other of this._others) {
+            if (this._settings.get_strv(other).includes(accel))
+                this._settings.set_strv(other, []);
+        }
+        this._wait(false);
+        this._settings.set_strv(this._key, [accel]);
+        return Gdk.EVENT_STOP;
+    }
+});
+
+export default class VolumemousePreferences extends ExtensionPreferences {
+    fillPreferencesWindow(window) {
+        const settings = this.getSettings();
+        const t = text();
+        // Kept as long as the window that uses them.
+        window._settings = settings;
+        window.title = `volumemouse ${this.metadata['version-name']}`;
+
+        const page = new Adw.PreferencesPage();
+        window.add(page);
+        const group = title => {
+            const g = new Adw.PreferencesGroup({title});
+            page.add(g);
+            return g;
+        };
+
+        const spin = (key, title, step) => {
+            const [min, max] = settings.settings_schema.get_key(key).get_range().recursiveUnpack()[1];
+            const row = new Adw.SpinRow({
+                title,
+                adjustment: new Gtk.Adjustment({
+                    lower: min, upper: max, step_increment: step, page_increment: step,
+                }),
+            });
+            settings.bind(key, row, 'value', Gio.SettingsBindFlags.DEFAULT);
+            return row;
+        };
+        const combo = (key, title, names) => {
+            const row = new Adw.ComboRow({title, model: Gtk.StringList.new(names)});
+            const sync = () => (row.selected = settings.get_enum(key));
+            sync();
+            settings.connect(`changed::${key}`, sync);
+            row.connect('notify::selected', () => {
+                if (row.selected !== settings.get_enum(key))
+                    settings.set_enum(key, row.selected);
+            });
+            return row;
+        };
+
+        const general = group(t.general);
+        general.add(spin('step', `${t.step} (%)`, 1));
+        const keepMute = new Adw.SwitchRow({title: t.keepMute});
+        settings.bind('keep-mute', keepMute, 'active', Gio.SettingsBindFlags.DEFAULT);
+        general.add(keepMute);
+        general.add(spin('max-volume', `${t.maxVolume} (%)`, 5));
+
+        const osd = group(t.osdWindow);
+        osd.add(combo('osd-style', t.osdStyle,
+            [t.styleOff, t.styleHorizontal, t.styleVertical, t.styleNumber]));
+        osd.add(combo('osd-place', t.osdPlace,
+            [t.placeTopBar, t.placeBottom, t.placeTop, t.placeCenter]));
+        osd.add(spin('osd-size', `${t.osdSize} (%)`, 5));
+        osd.add(spin('osd-ms', `${t.osdTime} (ms)`, 100));
+        osd.add(this._colorRow(settings, t.osdColor));
+
+        const hotkeys = group(t.hotkeys);
+        const names = {
+            'volumemouse-up': t.hotUp,
+            'volumemouse-down': t.hotDown,
+            'volumemouse-mute': t.hotMute,
+            'volumemouse-mic-mute': t.hotMicMute,
+            'volumemouse-next-output': t.hotOutput,
+        };
+        for (const [key, title] of Object.entries(names)) {
+            hotkeys.add(new HotkeyRow(settings, key, title,
+                Object.keys(names).filter(k => k !== key)));
+        }
+
+        const reset = new Adw.ButtonRow({title: t.defaults});
+        reset.connect('activated', () => {
+            for (const key of settings.settings_schema.list_keys())
+                settings.reset(key);
+        });
+        group('').add(reset);
+    }
+
+    _colorRow(settings, title) {
+        const button = new Gtk.ColorDialogButton({
+            dialog: new Gtk.ColorDialog({title, with_alpha: false}),
+            valign: Gtk.Align.CENTER,
+        });
+        const shown = () => {
+            const {red, green, blue} = button.rgba;
+            return [red, green, blue].reduce((rgb, c) => rgb * 256 + Math.round(c * 255), 0);
+        };
+        const sync = () => {
+            const rgb = settings.get_uint('osd-color');
+            if (rgb === shown())
+                return;
+            const rgba = new Gdk.RGBA();
+            rgba.parse(`#${rgb.toString(16).padStart(6, '0')}`);
+            button.rgba = rgba;
+        };
+        sync();
+        settings.connect('changed::osd-color', sync);
+        button.connect('notify::rgba', () => {
+            if (shown() !== settings.get_uint('osd-color'))
+                settings.set_uint('osd-color', shown());
+        });
+        const row = new Adw.ActionRow({title, activatable_widget: button});
+        row.add_suffix(button);
+        return row;
+    }
+}
