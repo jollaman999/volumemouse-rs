@@ -10,6 +10,7 @@ mod config;
 mod hotkey;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod icon;
+mod lang;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(target_os = "macos", test))]

@@ -17,6 +17,17 @@
     <value nick="top" value="2"/>
     <value nick="center" value="3"/>
   </enum>
+  <enum id="org.gnome.shell.extensions.volumemouse.language">
+    <value nick="system" value="0"/>
+    <value nick="en" value="1"/>
+    <value nick="ko" value="2"/>
+    <value nick="ja" value="3"/>
+    <value nick="zh-CN" value="4"/>
+    <value nick="zh-TW" value="5"/>
+    <value nick="de" value="6"/>
+    <value nick="fr" value="7"/>
+    <value nick="es" value="8"/>
+  </enum>
   <schema id="org.gnome.shell.extensions.volumemouse" path="/org/gnome/shell/extensions/volumemouse/">
     <key name="step" type="u">
       <range min="1" max="20"/>
@@ -78,6 +89,10 @@
     <key name="volumemouse-next-output" type="as">
       <default>[]</default>
       <summary>Hotkey to switch to the next output device</summary>
+    </key>
+    <key name="language" enum="org.gnome.shell.extensions.volumemouse.language">
+      <default>'system'</default>
+      <summary>The language of the menu and the settings</summary>
     </key>
   </schema>
 </schemalist>

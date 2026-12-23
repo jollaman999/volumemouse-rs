@@ -81,7 +81,7 @@ pub fn fill(
     target: &AnyObject,
     chosen: Sel,
 ) {
-    let t = settings::text();
+    let t = settings::text(now);
     let add = |menu: &NSMenu, title: &str, id: isize, on: bool| {
         let item = item(mtm, title, Some(chosen));
         unsafe { item.setTarget(Some(target)) };

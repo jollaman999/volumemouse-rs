@@ -38,7 +38,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
 use crate::config::{OsdStyle, Settings};
 use crate::outputs::{Output, Roles};
@@ -48,9 +47,9 @@ use crate::ui::keys::Slot;
 use crate::wheel::Accum;
 use speaker::Went;
 
-/// The text in the Windows display language.
-pub fn text() -> &'static Text {
-    text::for_langid(unsafe { GetUserDefaultUILanguage() })
+/// The text in the language chosen, or else that of Windows.
+pub fn text(settings: &Settings) -> &'static Text {
+    text::of(settings.language.unwrap_or_else(settings::system_language))
 }
 
 /// The tray icon's callback message.
@@ -387,7 +386,7 @@ impl App {
             Slot::Mute => self.change(|audio| audio.toggle_mute()),
             Slot::MicMute => {
                 if let Ok(level) = devices::toggle_mic_mute() {
-                    let t = text();
+                    let t = text(&settings);
                     self.message(&if level.muted {
                         format!("{}: {}", t.microphone, t.hot_mute)
                     } else {

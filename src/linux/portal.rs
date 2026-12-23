@@ -16,6 +16,8 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use super::Event;
 use crate::config::Settings;
 use crate::hotkey::Hotkey;
+use crate::lang::Lang;
+use crate::text;
 use crate::ui::keys::Slot;
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
@@ -42,7 +44,8 @@ type Wanted = [Option<Hotkey>; COUNT];
 type Given = Vec<(String, String)>;
 
 enum Told {
-    Follow(Wanted),
+    /// The language is for the names the desktop shows the hotkeys by.
+    Follow(Wanted, Lang),
     Lend(bool),
     Signal(Message),
 }
@@ -92,6 +95,7 @@ impl Hotkeys {
             events,
             bound: bound.clone(),
             wanted: [None; COUNT],
+            lang: Lang::En,
             step: Step::Idle,
             made: 0,
             lent: false,
@@ -112,10 +116,14 @@ impl Hotkeys {
         Some(Self { tell, bound })
     }
 
-    /// Asks the desktop for the hotkeys in `settings`, if they changed.
+    /// Asks the desktop for the hotkeys in `settings`, if they changed. With
+    /// another language alone they keep their names until then: asking may
+    /// open a window of the desktop's.
     pub fn follow(&self, settings: &Settings) {
+        let lang = super::language(settings);
         let mut settings = *settings;
-        let _ = self.tell.send(Told::Follow(Slot::ALL.map(|slot| *slot.hotkey(&mut settings))));
+        let wanted = Slot::ALL.map(|slot| *slot.hotkey(&mut settings));
+        let _ = self.tell.send(Told::Follow(wanted, lang));
     }
 
     /// While `on`, hotkeys do nothing: the settings window waits for a key.
@@ -159,6 +167,7 @@ struct Worker {
     events: Sender<Event>,
     bound: Arc<Mutex<Bound>>,
     wanted: Wanted,
+    lang: Lang,
     step: Step,
     /// How many requests were made, to name the next.
     made: u32,
@@ -175,12 +184,14 @@ impl Worker {
                 None => told.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match next {
-                Ok(Told::Follow(wanted)) if wanted != self.wanted => {
-                    let had = self.wanted.iter().any(Option::is_some);
-                    self.wanted = wanted;
-                    self.start_over(had);
+                Ok(Told::Follow(wanted, lang)) => {
+                    self.lang = lang;
+                    if wanted != self.wanted {
+                        let had = self.wanted.iter().any(Option::is_some);
+                        self.wanted = wanted;
+                        self.start_over(had);
+                    }
                 }
-                Ok(Told::Follow(_)) => {}
                 Ok(Told::Lend(on)) => {
                     self.lent = on;
                     self.held = None;
@@ -277,7 +288,7 @@ impl Worker {
             .filter_map(|(slot, wanted)| {
                 let hotkey = wanted?;
                 let about = HashMap::from([
-                    ("description", Value::from(slot.name(super::text()))),
+                    ("description", Value::from(slot.name(text::of(self.lang)))),
                     ("preferred_trigger", Value::from(trigger(hotkey))),
                 ]);
                 Some((id(slot, hotkey), about))

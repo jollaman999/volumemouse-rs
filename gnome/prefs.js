@@ -3,12 +3,13 @@
 import Adw from 'gi://Adw';
 import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-import {text} from './text.js';
+import {LANGUAGES, text} from './text.js';
 
 const isFunctionKey = keyval => keyval >= Gdk.KEY_F1 && keyval <= Gdk.KEY_F35;
 
@@ -50,7 +51,7 @@ class VolumemouseHotkeyRow extends Adw.ActionRow {
         this.add_suffix(this._label);
         this._clear = new Gtk.Button({
             icon_name: 'edit-clear-symbolic',
-            tooltip_text: text().clear,
+            tooltip_text: text(settings).clear,
             valign: Gtk.Align.CENTER,
             css_classes: ['flat'],
         });
@@ -84,9 +85,9 @@ class VolumemouseHotkeyRow extends Adw.ActionRow {
         const [accel] = this._settings.get_strv(this._key);
         const [ok, keyval, mods] = accel ? Gtk.accelerator_parse(accel) : [false];
         this._label.label = this._waiting
-            ? text().pressKey : ok ? Gtk.accelerator_get_label(keyval, mods) : '';
+            ? text(this._settings).pressKey : ok ? Gtk.accelerator_get_label(keyval, mods) : '';
         this._clear.sensitive = Boolean(accel);
-        this.subtitle = ok && usedByGnome(accel) ? text().hotkeyTaken : '';
+        this.subtitle = ok && usedByGnome(accel) ? text(this._settings).hotkeyTaken : '';
     }
 
     _wait(on) {
@@ -131,14 +132,30 @@ class VolumemouseHotkeyRow extends Adw.ActionRow {
 
 export default class VolumemousePreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
-        const settings = this.getSettings();
-        const t = text();
-        // Kept as long as the window that uses them.
-        window._settings = settings;
         window.title = `volumemouse ${this.metadata['version-name']}`;
 
+        this._addPage(window);
+    }
+
+    /** Adds the page, and again in another language once that is chosen. */
+    _addPage(window) {
+        // Its own for each page: the rows of one taken away hear nothing.
+        const settings = this.getSettings();
+        const t = text(settings);
         const page = new Adw.PreferencesPage();
         window.add(page);
+        const chosen = settings.connect('changed::language', () => {
+            settings.disconnect(chosen);
+            // After the list that is in use.
+            GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                window.remove(page);
+                this._addPage(window);
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+        // Kept as long as the window that uses them.
+        window._settings = settings;
+
         const group = title => {
             const g = new Adw.PreferencesGroup({title});
             page.add(g);
@@ -174,6 +191,8 @@ export default class VolumemousePreferences extends ExtensionPreferences {
         settings.bind('keep-mute', keepMute, 'active', Gio.SettingsBindFlags.DEFAULT);
         general.add(keepMute);
         general.add(spin('max-volume', `${t.maxVolume} (%)`, 5));
+        general.add(combo('language', t.language,
+            [t.systemLanguage, ...Object.values(LANGUAGES).map(({name}) => name)]));
 
         const osd = group(t.osdWindow);
         osd.add(combo('osd-style', t.osdStyle,

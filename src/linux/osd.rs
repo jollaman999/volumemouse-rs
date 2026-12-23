@@ -21,6 +21,7 @@ use super::panel::{WHEEL_DOWN, WHEEL_UP};
 use super::x11::{Result, X11};
 use crate::config::{OsdPlace, OsdStyle, Settings};
 use crate::osd_layout::{Content, Hit, Layout, Rect, Shape, Spot};
+use crate::ui::FontFile;
 use crate::wheel::NOTCH;
 
 const LEFT_BUTTON: u8 = 1;
@@ -95,6 +96,11 @@ impl Osd {
         if let Some(s) = &self.shown {
             self.put(x, s.next.unwrap_or(s.look), content);
         }
+    }
+
+    /// Draws with other fonts from the next time on.
+    pub fn use_fonts(&mut self, fonts: &[FontFile]) {
+        self.painter = Painter::new(fonts);
     }
 
     /// Takes on changed settings if the window is up, after a drag if there

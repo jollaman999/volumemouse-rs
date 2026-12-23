@@ -1,16 +1,20 @@
-//! Font files for the user's language, found through fontconfig's own
-//! program so that no library of it is needed.
+//! Font files for a language, found through fontconfig's own program so that
+//! no library of it is needed.
 
-use std::path::PathBuf;
 use std::process::Command;
 
-use super::logic;
+use crate::lang::Lang;
+use crate::ui::FontFile;
 
-/// Where the fonts are for a system without fontconfig's program.
-const FALLBACK: [&str; 6] = [
+/// Where the fonts are for a system without fontconfig's program. The
+/// collections hold Japanese, Korean, Simplified and Traditional Chinese in
+/// this order.
+const COLLECTIONS: [&str; 3] = [
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+];
+const LATIN: [&str; 3] = [
     "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -18,50 +22,61 @@ const FALLBACK: [&str; 6] = [
 
 /// Languages whose fonts draw the names of devices in them, after the
 /// user's own.
-const OTHERS: [&str; 4] = ["ko", "ja", "zh-cn", "en"];
+const OTHERS: [Lang; 5] = [Lang::Ko, Lang::Ja, Lang::ZhCn, Lang::ZhTw, Lang::En];
 
-/// The files, best first. Those that lack the user's language come only
-/// when no other has it.
-pub fn files() -> Vec<PathBuf> {
-    let locale = logic::locale(|name| std::env::var(name).ok());
-    let own = language(&locale);
-    let mut found: Vec<PathBuf> = Vec::new();
-    for language in std::iter::once(own).chain(OTHERS) {
-        let file = matching(language).filter(|file| !found.contains(file));
-        found.extend(file);
-    }
-    for file in FALLBACK.map(PathBuf::from) {
-        if !found.contains(&file) && file.exists() {
-            found.push(file);
+/// The files for `own` and then the other languages, best first. Those that
+/// lack the user's language come only when no other has it.
+pub fn files(own: Lang) -> Vec<FontFile> {
+    let matched = std::iter::once(own).chain(OTHERS).filter_map(matching);
+    let known = [own, Lang::Ko, Lang::En].into_iter().flat_map(known).filter(|font| font.path.exists());
+    let mut found: Vec<FontFile> = Vec::new();
+    for font in matched.chain(known) {
+        // The fonts of a collection mostly have the same letters.
+        if found.iter().all(|f| f.path != font.path) {
+            found.push(font);
         }
     }
     found
 }
 
-/// The name fontconfig has for the language the program talks in.
-fn language(locale: &str) -> &'static str {
-    match logic::langid(locale) {
-        0x0412 => "ko",
-        0x0411 => "ja",
-        0x0804 => "zh-cn",
-        _ => "en",
-    }
+/// The fonts for one language, best first. Those after the first may not
+/// exist.
+pub fn of(lang: Lang) -> Vec<FontFile> {
+    matching(lang).into_iter().chain(known(lang)).collect()
+}
+
+fn known(lang: Lang) -> Vec<FontFile> {
+    let index = match lang {
+        Lang::Ja => 0,
+        Lang::Ko => 1,
+        Lang::ZhCn => 2,
+        Lang::ZhTw => 3,
+        Lang::En | Lang::De | Lang::Fr | Lang::Es => {
+            return LATIN.map(|path| FontFile { path: path.into(), index: 0 }).into();
+        }
+    };
+    COLLECTIONS.map(|path| FontFile { path: path.into(), index }).into()
 }
 
 /// The desktop's sans-serif font for a language, None without one that has
 /// its letters.
-fn matching(language: &str) -> Option<PathBuf> {
+fn matching(lang: Lang) -> Option<FontFile> {
+    let language = lang.code().to_ascii_lowercase();
     let pattern = format!("sans-serif:lang={language}:weight=regular");
-    let output = Command::new("fc-match").args(["-f", "%{file}\n%{lang}", &pattern]).output().ok()?;
-    parse(&String::from_utf8_lossy(&output.stdout), language)
+    let format = "%{file}\n%{index}\n%{lang}";
+    let output = Command::new("fc-match").args(["-f", format, &pattern]).output().ok()?;
+    parse(&String::from_utf8_lossy(&output.stdout), &language)
 }
 
-fn parse(output: &str, language: &str) -> Option<PathBuf> {
-    let (file, languages) = output.split_once('\n')?;
-    let has = languages.split('|').any(|l| l.eq_ignore_ascii_case(language));
+fn parse(output: &str, language: &str) -> Option<FontFile> {
+    let mut lines = output.splitn(3, '\n');
+    let (file, index, languages) = (lines.next()?, lines.next()?, lines.next()?);
+    let has = languages.split('|').any(|l| l.trim().eq_ignore_ascii_case(language));
     // egui reads no bitmap or Type 1 fonts.
     let kind = [".ttf", ".otf", ".ttc", ".otc"].iter().any(|e| file.to_ascii_lowercase().ends_with(e));
-    (has && kind).then(|| file.into())
+    // Above 16 bits is which instance of a variable font it is.
+    let index = index.trim().parse::<u32>().ok()? & 0xffff;
+    (has && kind).then(|| FontFile { path: file.into(), index })
 }
 
 #[cfg(test)]
@@ -70,17 +85,13 @@ mod tests {
 
     #[test]
     fn takes_a_font_that_has_the_language() {
-        let file = |text, language| parse(text, language).map(|p| p.display().to_string());
-        assert_eq!(file("/f/a.ttc\nen|ja|ko|zh-cn", "ko").as_deref(), Some("/f/a.ttc"));
-        assert_eq!(file("/f/a.ttf\nen|fr", "ko"), None);
-        assert_eq!(file("/f/a.pfb\nen", "en"), None);
+        let file = |text, language| parse(text, language).map(|f| (f.path.display().to_string(), f.index));
+        assert_eq!(file("/f/a.ttc\n1\nen|ja|ko|zh-cn", "ko"), Some(("/f/a.ttc".into(), 1)));
+        assert_eq!(file("/f/a.otf\n262144\nko", "ko"), Some(("/f/a.otf".into(), 0)));
+        assert_eq!(file("/f/a.ttc\n196609\nko", "ko"), Some(("/f/a.ttc".into(), 1)));
+        assert_eq!(file("/f/a.ttf\n0\nen|fr", "ko"), None);
+        assert_eq!(file("/f/a.pfb\n0\nen", "en"), None);
+        assert_eq!(file("/f/a.ttf\nx\nen", "en"), None);
         assert_eq!(file("", "en"), None);
-    }
-
-    #[test]
-    fn languages() {
-        assert_eq!(language("ko_KR.UTF-8"), "ko");
-        assert_eq!(language("zh_TW"), "zh-cn");
-        assert_eq!(language("de_DE.UTF-8"), "en");
     }
 }

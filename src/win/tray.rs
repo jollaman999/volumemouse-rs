@@ -111,7 +111,7 @@ impl Tray {
 /// Shows the menu at the cursor and waits for a choice. Runs a modal loop
 /// that dispatches messages, so callers must hold no borrow of the app.
 pub fn menu(hwnd: HWND, now: config::Settings, starts: bool, outputs: &Outputs) -> Option<Choice> {
-    let t = text();
+    let t = text(&now);
     let check = |on: bool| if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
     unsafe {
         let menu = CreatePopupMenu().ok()?;

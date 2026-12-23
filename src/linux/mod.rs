@@ -25,6 +25,9 @@ use std::sync::mpsc::Sender;
 pub use app::run;
 pub use settings::window as open_settings;
 
+use crate::config::Settings;
+use crate::lang::{self, Lang};
+use crate::text::{self, Text};
 use crate::ui::keys::Slot;
 
 /// What the main thread is told.
@@ -59,7 +62,17 @@ pub enum OsdEvent {
     Wheel(i32),
 }
 
-/// The text in the language of the session.
-fn text() -> &'static crate::text::Text {
-    crate::text::for_langid(logic::langid(&logic::locale(|name| std::env::var(name).ok())))
+/// The language of the session.
+fn system_language() -> Lang {
+    let locale = lang::env_locale(|name| std::env::var(name).ok());
+    lang::from_locale(&locale.unwrap_or_default())
+}
+
+fn language(settings: &Settings) -> Lang {
+    settings.language.unwrap_or_else(system_language)
+}
+
+/// The text in the language chosen, or else that of the session.
+fn text(settings: &Settings) -> &'static Text {
+    text::of(language(settings))
 }

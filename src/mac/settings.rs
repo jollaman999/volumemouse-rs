@@ -28,9 +28,10 @@ use objc2_foundation::{
 use super::{ID, hotkeys, keys, logic};
 use crate::config::{Settings, Value};
 use crate::hotkey::Hotkey;
+use crate::lang::{self, Lang};
 use crate::text::{self, Text};
 use crate::ui::keys::Slot;
-use crate::ui::{self, Host};
+use crate::ui::{self, FontFile, Host};
 
 /// Posted when the settings window stored new settings.
 pub const CHANGED: &str = "io.github.jollaman999.volumemouse-rs.changed";
@@ -46,14 +47,17 @@ pub const MISSING: &str = "io.github.jollaman999.volumemouse-rs.missing";
 /// How long after it last asked for a key the window counts as waiting.
 const WAITING: Duration = Duration::from_millis(300);
 
-/// The text in the first of the user's languages.
-pub fn text() -> &'static Text {
-    text::for_langid(langid())
+/// The text in the language chosen, or else that of the system.
+pub fn text(settings: &Settings) -> &'static Text {
+    text::of(settings.language.unwrap_or_else(system_language))
 }
 
-fn langid() -> u16 {
-    let first = NSLocale::preferredLanguages().firstObject();
-    logic::langid(&first.map(|tag| tag.to_string()).unwrap_or_default())
+/// From the environment when started in a terminal, else the first of the
+/// user's languages.
+fn system_language() -> Lang {
+    let first = || NSLocale::preferredLanguages().firstObject().map(|tag| tag.to_string());
+    let locale = lang::env_locale(|name| std::env::var(name).ok()).or_else(first);
+    lang::from_locale(&locale.unwrap_or_default())
 }
 
 pub fn load() -> Settings {
@@ -355,18 +359,25 @@ const VK_ESC: u16 = 0x1b;
 const CODE_ESC: u16 = 0x35;
 
 impl Host for Mac {
-    fn text(&self) -> &'static Text {
-        text()
+    fn system_language(&self) -> Lang {
+        system_language()
     }
 
-    fn fonts(&self) -> Vec<PathBuf> {
-        let names: &[&str] = match langid() {
-            0x0412 => &["AppleSDGothicNeo.ttc"],
-            0x0411 => &["ヒラギノ角ゴシック W3.ttc", "Hiragino Sans GB.ttc"],
-            0x0804 => &["PingFang.ttc", "Hiragino Sans GB.ttc", "STHeiti Light.ttc"],
-            _ => &["SFNS.ttf", "Helvetica.ttc"],
+    fn fonts(&self, lang: Lang) -> Vec<FontFile> {
+        // STHeiti holds Traditional Chinese, then Simplified.
+        let fonts: &[(&str, u32)] = match lang {
+            Lang::Ko => &[("AppleSDGothicNeo.ttc", 0)],
+            Lang::Ja => &[("ヒラギノ角ゴシック W3.ttc", 0), ("Hiragino Sans GB.ttc", 0)],
+            Lang::ZhCn => {
+                &[("PingFang.ttc", 0), ("Hiragino Sans GB.ttc", 0), ("STHeiti Light.ttc", 1)]
+            }
+            Lang::ZhTw => {
+                &[("STHeiti Light.ttc", 0), ("PingFang.ttc", 0), ("Hiragino Sans GB.ttc", 0)]
+            }
+            Lang::En | Lang::De | Lang::Fr | Lang::Es => &[("SFNS.ttf", 0), ("Helvetica.ttc", 0)],
         };
-        names.iter().map(|name| PathBuf::from("/System/Library/Fonts").join(name)).collect()
+        let dir = PathBuf::from("/System/Library/Fonts");
+        fonts.iter().map(|&(name, index)| FontFile { path: dir.join(name), index }).collect()
     }
 
     fn load(&self) -> Settings {

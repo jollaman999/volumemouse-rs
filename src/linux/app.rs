@@ -17,9 +17,11 @@ use super::panel::{Panels, WHEEL_DOWN, WHEEL_UP};
 use super::settings::{self, Request};
 use super::tray::{Choice, Tray, View};
 use super::x11::{self, X11};
-use super::{Event, OsdEvent, fonts, portal, text, wayland};
+use super::{Event, OsdEvent, fonts, language, portal, text, wayland};
 use crate::config::Settings;
+use crate::lang::Lang;
 use crate::osd_layout::{Content, Rect};
+use crate::ui::FontFile;
 use crate::ui::keys::Slot;
 use crate::wheel::{Accum, NOTCH};
 
@@ -33,6 +35,8 @@ struct App {
     accum: Accum,
     audio: Audio,
     settings: Settings,
+    /// The language whose fonts the volume window has.
+    lang: Lang,
     desktop: Desktop,
     tray: Option<Tray>,
     /// When to read what the menu shows, or to look for a sound server.
@@ -74,27 +78,29 @@ pub fn run() {
     let Some(_lock) = settings::first("") else {
         return;
     };
+    let settings = settings::load();
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     if logic::is_gnome_shell(&desktop) {
-        show_error(text().use_extension);
-        notify(text().use_extension);
+        let message = text(&settings).use_extension;
+        show_error(message);
+        notify(message);
         return;
     }
     let (events, received) = channel();
-    let desktop = match Desktop::new(&events) {
+    let lang = language(&settings);
+    let desktop = match Desktop::new(&events, &fonts::files(lang)) {
         Ok(desktop) => desktop,
         Err(e) => {
             show_error(format!("cannot use the X server: {e}"));
             return;
         }
     };
-    let settings = settings::load();
     let mut audio = Audio::new(events.clone());
     let view = View { settings, starts: settings::starts_at_sign_in(), outputs: audio.outputs() };
     settings::listen(events.clone());
     let tray = Tray::new(view, events).inspect_err(|e| show_error(e)).ok();
     let mut app =
-        App { accum: Accum::default(), audio, settings, desktop, tray, look_at: None, runs: true };
+        App { accum: Accum::default(), audio, settings, lang, desktop, tray, look_at: None, runs: true };
     app.follow();
     app.run(&received);
     if let Some(tray) = app.tray.take() {
@@ -121,11 +127,11 @@ fn notify(message: &str) {
 }
 
 impl Desktop {
-    fn new(events: &Sender<Event>) -> x11::Result<Self> {
+    fn new(events: &Sender<Event>, fonts: &[FontFile]) -> x11::Result<Self> {
         if !settings::is_wayland() {
-            return Ok(Self::X11(Box::new(Session::new(events)?)));
+            return Ok(Self::X11(Box::new(Session::new(events, fonts)?)));
         }
-        let osd = wayland::Osd::new(events.clone(), fonts::files());
+        let osd = wayland::Osd::new(events.clone(), fonts.to_vec());
         let events = events.clone();
         std::thread::spawn(move || {
             let hotkeys = portal::Hotkeys::new(events.clone());
@@ -185,6 +191,15 @@ impl Desktop {
         }
     }
 
+    /// Has the volume window drawn with other fonts.
+    fn use_fonts(&mut self, fonts: Vec<FontFile>) {
+        match self {
+            Self::X11(s) => s.osd.use_fonts(&fonts),
+            Self::Wayland { osd: Some(osd), .. } => osd.use_fonts(fonts),
+            Self::Wayland { .. } => {}
+        }
+    }
+
     /// Takes on changed settings.
     fn follow(&mut self, settings: &Settings) {
         match self {
@@ -227,10 +242,10 @@ impl Desktop {
 }
 
 impl Session {
-    fn new(events: &Sender<Event>) -> x11::Result<Self> {
+    fn new(events: &Sender<Event>, fonts: &[FontFile]) -> x11::Result<Self> {
         let x = X11::connect()?;
         x.watch_root()?;
-        let osd = Osd::new(&x, Painter::new(&fonts::files()))?;
+        let osd = Osd::new(&x, Painter::new(fonts))?;
         let mut panels = Panels::default();
         panels.look(&x);
         // One may just be starting.
@@ -391,7 +406,7 @@ impl App {
             Slot::Mute => self.audio.toggle_mute(),
             Slot::MicMute => {
                 if let Some(level) = self.audio.toggle_microphone() {
-                    let t = text();
+                    let t = text(&self.settings);
                     self.message(if level.muted {
                         format!("{}: {}", t.microphone, t.hot_mute)
                     } else {
@@ -464,6 +479,11 @@ impl App {
 
     /// Has everything take on changed settings.
     fn follow(&mut self) {
+        let lang = language(&self.settings);
+        if lang != self.lang {
+            self.lang = lang;
+            self.desktop.use_fonts(fonts::files(lang));
+        }
         self.desktop.follow(&self.settings);
     }
 

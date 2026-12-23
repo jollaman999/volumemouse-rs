@@ -92,8 +92,8 @@ impl ksni::Tray for Item {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let t = text();
         let View { settings, starts, outputs } = &self.view;
+        let t = text(settings);
         let steps = config::STEPS.map(|step| check(&format!("{step}%"), step == settings.step, Choice::Step(step)));
         let devices = outputs.list.iter().map(|device| {
             let current = outputs.current.as_ref() == Some(&device.id);

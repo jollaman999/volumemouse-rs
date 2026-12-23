@@ -1,6 +1,5 @@
-// The words the user sees, in English, Korean, Japanese or Simplified
-// Chinese after the session's language. The same words as in src/text.rs,
-// except placeTopBar.
+// The words the user sees, in each language. The same words as in
+// src/text.rs, except placeTopBar.
 
 import GLib from 'gi://GLib';
 
@@ -11,6 +10,8 @@ const EN = {
     keepMute: 'Keep muted',
     settings: 'Settings',
     general: 'General',
+    language: 'Language',
+    systemLanguage: 'As the system',
     osdWindow: 'Volume window',
     hotkeys: 'Hotkeys',
     maxVolume: 'Maximum volume',
@@ -47,6 +48,8 @@ const KO = {
     keepMute: '음소거 유지',
     settings: '설정',
     general: '일반',
+    language: '언어',
+    systemLanguage: '시스템 설정 따르기',
     osdWindow: '볼륨 창',
     hotkeys: '단축키',
     maxVolume: '최대 볼륨',
@@ -83,6 +86,8 @@ const JA = {
     keepMute: 'ミュートを維持',
     settings: '設定',
     general: '全般',
+    language: '言語',
+    systemLanguage: 'システムに合わせる',
     osdWindow: '音量ウィンドウ',
     hotkeys: 'ショートカット キー',
     maxVolume: '最大音量',
@@ -119,6 +124,8 @@ const ZH_CN = {
     keepMute: '保持静音',
     settings: '设置',
     general: '常规',
+    language: '语言',
+    systemLanguage: '跟随系统',
     osdWindow: '音量窗口',
     hotkeys: '快捷键',
     maxVolume: '最大音量',
@@ -148,31 +155,192 @@ const ZH_CN = {
     defaults: '恢复默认值',
 };
 
+const ZH_TW = {
+    version: '版本',
+    step: '音量調整幅度',
+    osd: '顯示調整後的音量',
+    keepMute: '保持靜音',
+    settings: '設定',
+    general: '一般',
+    language: '語言',
+    systemLanguage: '跟隨系統',
+    osdWindow: '音量視窗',
+    hotkeys: '快速鍵',
+    maxVolume: '最大音量',
+    osdStyle: '樣式',
+    styleOff: '關閉',
+    styleHorizontal: '水平長條',
+    styleVertical: '垂直長條',
+    styleNumber: '僅數字',
+    osdPlace: '位置',
+    placeTopBar: '頂端列下方',
+    placeBottom: '螢幕底部中央',
+    placeTop: '螢幕頂端中央',
+    placeCenter: '螢幕正中央',
+    osdSize: '大小',
+    osdTime: '顯示時間',
+    osdColor: '色彩',
+    hotUp: '提高音量',
+    hotDown: '降低音量',
+    hotMute: '靜音',
+    hotMicMute: '麥克風靜音',
+    hotOutput: '下一個輸出裝置',
+    pressKey: '請按下按鍵',
+    clear: '清除',
+    hotkeyTaken: '其他程式正在使用此快速鍵',
+    outputDevice: '輸出裝置',
+    microphone: '麥克風',
+    defaults: '還原預設值',
+};
+
+const DE = {
+    version: 'Version',
+    step: 'Lautstärkeschritt',
+    osd: 'Lautstärke anzeigen',
+    keepMute: 'Stumm bleiben',
+    settings: 'Einstellungen',
+    general: 'Allgemein',
+    language: 'Sprache',
+    systemLanguage: 'Wie das System',
+    osdWindow: 'Lautstärkefenster',
+    hotkeys: 'Tastenkombinationen',
+    maxVolume: 'Maximale Lautstärke',
+    osdStyle: 'Stil',
+    styleOff: 'Aus',
+    styleHorizontal: 'Horizontaler Balken',
+    styleVertical: 'Vertikaler Balken',
+    styleNumber: 'Nur Zahl',
+    osdPlace: 'Position',
+    placeTopBar: 'Unter der oberen Leiste',
+    placeBottom: 'Unten mittig',
+    placeTop: 'Oben mittig',
+    placeCenter: 'Bildschirmmitte',
+    osdSize: 'Größe',
+    osdTime: 'Anzeigedauer',
+    osdColor: 'Farbe',
+    hotUp: 'Lautstärke erhöhen',
+    hotDown: 'Lautstärke senken',
+    hotMute: 'Stummschaltung',
+    hotMicMute: 'Mikrofon stumm',
+    hotOutput: 'Nächste Ausgabe',
+    pressKey: 'Taste drücken',
+    clear: 'Leeren',
+    hotkeyTaken: 'Ein anderes Programm nutzt diese Tastenkombination',
+    outputDevice: 'Ausgabegerät',
+    microphone: 'Mikrofon',
+    defaults: 'Standardwerte wiederherstellen',
+};
+
+const FR = {
+    version: 'Version',
+    step: 'Pas du volume',
+    osd: 'Afficher le volume',
+    keepMute: 'Rester muet',
+    settings: 'Paramètres',
+    general: 'Général',
+    language: 'Langue',
+    systemLanguage: 'Comme le système',
+    osdWindow: 'Fenêtre du volume',
+    hotkeys: 'Raccourcis clavier',
+    maxVolume: 'Volume maximal',
+    osdStyle: 'Style',
+    styleOff: 'Désactivé',
+    styleHorizontal: 'Barre horizontale',
+    styleVertical: 'Barre verticale',
+    styleNumber: 'Nombre seul',
+    osdPlace: 'Position',
+    placeTopBar: 'Sous la barre supérieure',
+    placeBottom: 'En bas au centre',
+    placeTop: 'En haut au centre',
+    placeCenter: "Centre de l'écran",
+    osdSize: 'Taille',
+    osdTime: "Durée d'affichage",
+    osdColor: 'Couleur',
+    hotUp: 'Monter le volume',
+    hotDown: 'Baisser le volume',
+    hotMute: 'Muet',
+    hotMicMute: 'Couper le micro',
+    hotOutput: 'Sortie suivante',
+    pressKey: 'Pressez une touche',
+    clear: 'Effacer',
+    hotkeyTaken: 'Un autre programme utilise ce raccourci',
+    outputDevice: 'Périphérique de sortie',
+    microphone: 'Microphone',
+    defaults: 'Rétablir les valeurs par défaut',
+};
+
+const ES = {
+    version: 'Versión',
+    step: 'Paso del volumen',
+    osd: 'Mostrar el volumen',
+    keepMute: 'Mantener silenciado',
+    settings: 'Configuración',
+    general: 'General',
+    language: 'Idioma',
+    systemLanguage: 'Como el sistema',
+    osdWindow: 'Ventana de volumen',
+    hotkeys: 'Atajos de teclado',
+    maxVolume: 'Volumen máximo',
+    osdStyle: 'Estilo',
+    styleOff: 'Desactivado',
+    styleHorizontal: 'Barra horizontal',
+    styleVertical: 'Barra vertical',
+    styleNumber: 'Solo número',
+    osdPlace: 'Posición',
+    placeTopBar: 'Bajo la barra superior',
+    placeBottom: 'Abajo en el centro',
+    placeTop: 'Arriba en el centro',
+    placeCenter: 'Centro de la pantalla',
+    osdSize: 'Tamaño',
+    osdTime: 'Tiempo en pantalla',
+    osdColor: 'Color',
+    hotUp: 'Subir volumen',
+    hotDown: 'Bajar volumen',
+    hotMute: 'Silencio',
+    hotMicMute: 'Silenciar micrófono',
+    hotOutput: 'Siguiente salida',
+    pressKey: 'Pulse una tecla',
+    clear: 'Borrar',
+    hotkeyTaken: 'Otro programa usa este atajo',
+    outputDevice: 'Dispositivo de salida',
+    microphone: 'Micrófono',
+    defaults: 'Restaurar valores predeterminados',
+};
+
+/** The languages by the name stored for each, in the order of the list. */
+export const LANGUAGES = {
+    'en': {name: 'English', words: EN},
+    'ko': {name: '한국어', words: KO},
+    'ja': {name: '日本語', words: JA},
+    'zh-CN': {name: '简体中文', words: ZH_CN},
+    'zh-TW': {name: '繁體中文', words: ZH_TW},
+    'de': {name: 'Deutsch', words: DE},
+    'fr': {name: 'Français', words: FR},
+    'es': {name: 'Español', words: ES},
+};
+
 /**
  * The text for a list of language names as GLib gives it, first choice
- * first. Every Chinese, Traditional too, gets Simplified Chinese; any other
- * language English.
+ * first. Chinese is Traditional in Taiwan, Hong Kong and Macau and
+ * Simplified elsewhere; a language without a translation gets English.
  */
 export function forLanguages(names) {
     for (const name of names) {
-        switch (name.split(/[_.@]/)[0]) {
-        case 'ko':
-            return KO;
-        case 'ja':
-            return JA;
-        case 'zh':
-            return ZH_CN;
-        case 'en':
-        case 'C':
+        const [language, ...rest] = name.split(/[.@]/)[0].split(/[_-]/);
+        if (language === 'zh')
+            return rest.some(r => /^(tw|hk|mo|hant)$/i.test(r)) ? ZH_TW : ZH_CN;
+        if (language === 'C')
             return EN;
-        }
+        if (LANGUAGES[language])
+            return LANGUAGES[language].words;
     }
     return EN;
 }
 
-/** The text in the session's language. */
-export function text() {
-    return forLanguages(GLib.get_language_names());
+/** The text in the language chosen in the settings, or else the session's. */
+export function text(settings) {
+    return LANGUAGES[settings.get_string('language')]?.words ??
+        forLanguages(GLib.get_language_names());
 }
 
-export const ALL = {EN, KO, JA, ZH_CN};
+export const ALL = {EN, KO, JA, ZH_CN, ZH_TW, DE, FR, ES};

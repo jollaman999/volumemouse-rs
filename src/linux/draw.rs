@@ -1,6 +1,5 @@
 //! Draws the OSD into pixels, for X11 and Wayland alike.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::epaint::text::{
@@ -11,6 +10,7 @@ use eframe::egui::{Color32, FontFamily, FontId};
 
 use crate::icon;
 use crate::osd_layout::{Content, Layout, Rect, Shape};
+use crate::ui::FontFile;
 
 /// 0xRRGGBB.
 const BACKGROUND: u32 = 0x202020;
@@ -89,14 +89,14 @@ pub struct Painter {
     definitions: FontDefinitions,
     fonts: Fonts,
     /// Font files not read yet, the next one last.
-    unread: Vec<PathBuf>,
+    unread: Vec<FontFile>,
 }
 
 impl Painter {
     /// `fonts` are files, best first. The first that can be read draws the
     /// text; the others are only read for letters it lacks. Without any,
     /// egui's own font is left.
-    pub fn new(fonts: &[PathBuf]) -> Self {
+    pub fn new(fonts: &[FontFile]) -> Self {
         let definitions = FontDefinitions::default();
         let mut painter = Self {
             fonts: Fonts::new(TextOptions::default(), definitions.clone()),
@@ -110,12 +110,12 @@ impl Painter {
     /// Reads the next font file that can be, to try after the first
     /// `place` fonts. False when none is left.
     fn read_next(&mut self, place: usize) -> bool {
-        while let Some(path) = self.unread.pop() {
+        while let Some(FontFile { path, index }) = self.unread.pop() {
             let Ok(bytes) = std::fs::read(&path) else {
                 continue;
             };
             let name = path.to_string_lossy().into_owned();
-            let data = Arc::new(FontData::from_owned(bytes));
+            let data = Arc::new(FontData { index, ..FontData::from_owned(bytes) });
             self.definitions.font_data.insert(name.clone(), data);
             let family = self.definitions.families.entry(FontFamily::Proportional).or_default();
             family.insert(place.min(family.len()), name);
@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn a_long_message_is_cut_short() {
         let l = Layout::new(Shape::Message, 100);
-        let mut painter = Painter::new(&[PathBuf::from("/nonexistent")]);
+        let mut painter = Painter::new(&[FontFile { path: "/nonexistent".into(), index: 0 }]);
         for text in ["Speakers", &"Built-in Audio Analog Stereo ".repeat(5), "two\nlines"] {
             let image = painter.image(&l, &Content::Message(text.to_string()), BLUE);
             let ink = ink(&image, Rect::new(1, 8, l.width - 1, l.height - 8)).unwrap();

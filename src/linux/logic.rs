@@ -3,29 +3,6 @@
 use crate::ui::keys::Slot;
 use crate::wheel::NOTCH;
 
-/// The locale of the messages, from the environment as gettext reads it.
-pub fn locale(var: impl Fn(&str) -> Option<String>) -> String {
-    let set = |name: &str| var(name).filter(|v| !v.is_empty());
-    let locale = set("LC_ALL").or_else(|| set("LC_MESSAGES")).or_else(|| set("LANG")).unwrap_or_default();
-    if matches!(locale.as_str(), "" | "C" | "POSIX") {
-        return locale;
-    }
-    // LANGUAGE lists languages, best first.
-    let first = set("LANGUAGE").and_then(|l| l.split(':').next().map(str::to_string));
-    first.filter(|l| !l.is_empty()).unwrap_or(locale)
-}
-
-/// The Windows LANGID that [`crate::text::for_langid`] takes for a locale
-/// such as "ko_KR.UTF-8".
-pub fn langid(locale: &str) -> u16 {
-    match locale.split(['_', '-', '.', '@']).next() {
-        Some("ko") => 0x0412,
-        Some("ja") => 0x0411,
-        Some("zh") => 0x0804,
-        _ => 0x0409,
-    }
-}
-
 /// Whether XDG_CURRENT_DESKTOP names GNOME with its own shell.
 pub fn is_gnome_shell(desktop: &str) -> bool {
     let has = |name: &str| desktop.split(':').any(|d| d.eq_ignore_ascii_case(name));
@@ -141,27 +118,6 @@ impl HotkeyState {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn locale_of(vars: &[(&str, &str)]) -> String {
-        locale(|name| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string()))
-    }
-
-    #[test]
-    fn languages() {
-        assert_eq!(locale_of(&[]), "");
-        assert_eq!(locale_of(&[("LANG", "ko_KR.UTF-8")]), "ko_KR.UTF-8");
-        assert_eq!(locale_of(&[("LANG", "ko_KR.UTF-8"), ("LC_ALL", "C")]), "C");
-        assert_eq!(locale_of(&[("LANG", "en_US.UTF-8"), ("LC_MESSAGES", "ja_JP.UTF-8")]), "ja_JP.UTF-8");
-        assert_eq!(locale_of(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "zh_CN:en")]), "zh_CN");
-        assert_eq!(locale_of(&[("LANG", "C"), ("LANGUAGE", "ko")]), "C");
-        let exit = |locale| crate::text::for_langid(langid(locale)).exit;
-        assert_eq!(exit("ko_KR.UTF-8"), "끝내기");
-        assert_eq!(exit("ja"), "終了");
-        assert_eq!(exit("zh_TW.UTF-8"), "退出");
-        assert_eq!(exit("en_US.UTF-8"), "Exit");
-        assert_eq!(exit("kok_IN"), "Exit");
-        assert_eq!(exit("C.UTF-8"), "Exit");
-    }
 
     #[test]
     fn desktops() {

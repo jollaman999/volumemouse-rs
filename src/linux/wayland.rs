@@ -3,7 +3,6 @@
 //! or unmutes, the wheel works on it too. It never takes the keyboard and
 //! stays while the pointer is in use on it.
 
-use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -50,6 +49,7 @@ use super::draw::Painter;
 use super::{Event, OsdEvent};
 use crate::config::{OsdPlace, OsdStyle, Settings};
 use crate::osd_layout::{Content, Hit, Layout, Rect, Shape, Spot};
+use crate::ui::FontFile;
 use crate::wheel::NOTCH;
 
 /// Wayland counts scales in this many parts.
@@ -61,6 +61,7 @@ enum Command {
     Show(Settings, Content),
     Update(Content),
     Follow(Settings),
+    UseFonts(Vec<FontFile>),
 }
 
 /// The window, which lives in a thread of its own.
@@ -71,7 +72,7 @@ pub struct Osd {
 impl Osd {
     /// None without a Wayland session or where its compositor has no layer
     /// shell, as in GNOME.
-    pub fn new(events: Sender<Event>, fonts: Vec<PathBuf>) -> Option<Self> {
+    pub fn new(events: Sender<Event>, fonts: Vec<FontFile>) -> Option<Self> {
         let connection = Connection::connect_to_env().ok()?;
         let (globals, queue) = registry_queue_init(&connection).ok()?;
         let qh = queue.handle();
@@ -131,6 +132,11 @@ impl Osd {
     /// Changes what the window shows and restarts its time, if it is up.
     pub fn update(&self, content: Content) {
         let _ = self.commands.send(Command::Update(content));
+    }
+
+    /// Draws with other fonts from the next time on.
+    pub fn use_fonts(&self, fonts: Vec<FontFile>) {
+        let _ = self.commands.send(Command::UseFonts(fonts));
     }
 
     /// Takes on changed settings if the window is up, after a drag if there
@@ -232,6 +238,7 @@ impl State {
                 }
             }
             Command::Follow(settings) => self.follow(settings),
+            Command::UseFonts(fonts) => self.painter = Painter::new(&fonts),
         }
     }
 

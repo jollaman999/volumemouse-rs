@@ -4,6 +4,7 @@
 use std::ops::RangeInclusive;
 
 use crate::hotkey::Hotkey;
+use crate::lang::Lang;
 
 /// The steps the menu offers, in percent.
 pub const STEPS: [u32; 4] = [1, 2, 5, 10];
@@ -65,6 +66,8 @@ pub struct Settings {
     pub hot_mute: Option<Hotkey>,
     pub hot_mic_mute: Option<Hotkey>,
     pub hot_output: Option<Hotkey>,
+    /// None for the language of the OS.
+    pub language: Option<Lang>,
 }
 
 impl Default for Settings {
@@ -84,6 +87,7 @@ impl Default for Settings {
             hot_mute: None,
             hot_mic_mute: None,
             hot_output: None,
+            language: None,
         }
     }
 }
@@ -138,11 +142,12 @@ impl Settings {
             hot_mute: hotkey("HotMute"),
             hot_mic_mute: hotkey("HotMicMute"),
             hot_output: hotkey("HotOutput"),
+            language: text("Language").and_then(|t| Lang::from_code(&t)),
         }
     }
 
     /// Every setting by name, for a store to keep.
-    pub fn values(&self) -> [(&'static str, Value); 14] {
+    pub fn values(&self) -> [(&'static str, Value); 15] {
         let hotkey = |h: Option<Hotkey>| Value::Text(h.map(|h| h.to_string()).unwrap_or_default());
         [
             ("Step", Value::Number(self.step)),
@@ -159,6 +164,7 @@ impl Settings {
             ("HotMute", hotkey(self.hot_mute)),
             ("HotMicMute", hotkey(self.hot_mic_mute)),
             ("HotOutput", hotkey(self.hot_output)),
+            ("Language", Value::Text(self.language.map_or("", Lang::code).to_string())),
         ]
     }
 
@@ -224,6 +230,7 @@ mod tests {
             hot_mute: Hotkey::parse("F9"),
             hot_mic_mute: Hotkey::parse("Shift+Win+M"),
             hot_output: Hotkey::parse("Ctrl+]"),
+            language: Some(Lang::ZhTw),
         };
         assert!(s.hot_up.is_some() && s.hot_down.is_some() && s.hot_mute.is_some());
         assert!(s.hot_mic_mute.is_some() && s.hot_output.is_some());
@@ -284,6 +291,17 @@ mod tests {
     fn bad_hotkey_is_none() {
         let s = read(&[("HotUp", Value::Text("Ctrl+Nope".into())), ("HotMute", Value::Number(3))]);
         assert_eq!((s.hot_up, s.hot_mute), (None, None));
+    }
+
+    #[test]
+    fn unknown_language_is_the_system_s() {
+        for lang in Lang::ALL {
+            let s = Settings { language: Some(lang), ..Settings::default() };
+            assert_eq!(read(&s.values()), s);
+        }
+        for value in [Value::Text("it".into()), Value::Text(String::new()), Value::Number(1)] {
+            assert_eq!(read(&[("Language", value)]).language, None);
+        }
     }
 
     #[test]

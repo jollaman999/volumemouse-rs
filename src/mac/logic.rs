@@ -158,17 +158,6 @@ pub fn flags<const N: usize>(text: &str) -> Option<[bool; N]> {
     flags.collect::<Option<Vec<bool>>>()?.try_into().ok()
 }
 
-/// The Windows LANGID that [`crate::text::for_langid`] takes for a
-/// language tag such as "ko-KR".
-pub fn langid(tag: &str) -> u16 {
-    match tag.split(['-', '_']).next() {
-        Some("ko") => 0x0412,
-        Some("ja") => 0x0411,
-        Some("zh") => 0x0804,
-        _ => 0x0409,
-    }
-}
-
 /// The launch agent that starts `exe` at login.
 pub fn agent(id: &str, exe: &str) -> String {
     let exe = exe.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
@@ -307,16 +296,6 @@ mod tests {
         for text in ["", "0100", "010010", "01002"] {
             assert_eq!(flags::<5>(text), None, "{text}");
         }
-    }
-
-    #[test]
-    fn languages() {
-        let exit = |tag| crate::text::for_langid(langid(tag)).exit;
-        assert_eq!(exit("ko-KR"), "끝내기");
-        assert_eq!(exit("ja"), "終了");
-        assert_eq!(exit("zh-Hant-TW"), "退出");
-        assert_eq!(exit("en-KR"), "Exit");
-        assert_eq!(exit("kok-IN"), "Exit");
     }
 
     #[test]

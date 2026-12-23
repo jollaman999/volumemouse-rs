@@ -36,7 +36,17 @@ class VolumemouseIndicator extends PanelMenu.Button {
             return Clutter.EVENT_STOP;
         });
 
-        const t = text();
+        this._fill(extension);
+        settings.connectObject(
+            'changed', () => this._sync(),
+            'changed::language', () => this._fill(extension), this);
+    }
+
+    /** Makes the menu, in the language of the settings. */
+    _fill(extension) {
+        const settings = this._settings;
+        this.menu.removeAll();
+        const t = text(settings);
         this.menu.addAction(`${t.version} ${extension.metadata['version-name']}`,
             () => Gio.AppInfo.launch_default_for_uri(extension.metadata.url,
                 global.create_app_launch_context(0, -1)));
@@ -64,7 +74,6 @@ class VolumemouseIndicator extends PanelMenu.Button {
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this.menu.addAction(t.settings, () => extension.openPreferences());
 
-        settings.connectObject('changed', () => this._sync(), this);
         this._sync();
         this.syncOutputs();
     }

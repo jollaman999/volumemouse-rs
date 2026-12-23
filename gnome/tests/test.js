@@ -3,7 +3,7 @@
 import GLib from 'gi://GLib';
 import System from 'system';
 
-import {ALL, forLanguages} from '../text.js';
+import {ALL, LANGUAGES, forLanguages} from '../text.js';
 import {Accum, capped, nextMute, nextPercent, percent, percentAt} from '../wheel.js';
 
 let failed = 0;
@@ -134,10 +134,29 @@ test('languages', () => {
     eq(forLanguages(['ko_KR.UTF-8', 'ko_KR', 'ko', 'C']).settings, ALL.KO.settings);
     eq(forLanguages(['ja_JP.UTF-8', 'ja', 'C']).settings, ALL.JA.settings);
     eq(forLanguages(['zh_CN', 'zh', 'C']).settings, ALL.ZH_CN.settings);
-    eq(forLanguages(['zh_TW.UTF-8']).settings, ALL.ZH_CN.settings);
+    for (const name of ['zh_TW.UTF-8', 'zh_HK', 'zh_MO', 'zh-Hant'])
+        eq(forLanguages([name, 'zh', 'C']).settings, ALL.ZH_TW.settings, name);
+    eq(forLanguages(['zh_SG', 'zh', 'C']).settings, ALL.ZH_CN.settings);
     eq(forLanguages(['en_US.UTF-8', 'en', 'C']).settings, ALL.EN.settings);
-    eq(forLanguages(['de_DE', 'de', 'C']).settings, ALL.EN.settings);
+    eq(forLanguages(['de_AT.UTF-8', 'de', 'C']).settings, ALL.DE.settings);
+    eq(forLanguages(['fr_FR', 'fr', 'C']).settings, ALL.FR.settings);
+    eq(forLanguages(['es_MX', 'es', 'C']).settings, ALL.ES.settings);
+    eq(forLanguages(['it_IT', 'it', 'C']).settings, ALL.EN.settings);
     eq(forLanguages([]).settings, ALL.EN.settings);
+});
+
+test('the languages are those of src/lang.rs and of the settings', () => {
+    const [file] = GLib.filename_from_uri(import.meta.url);
+    const root = GLib.build_filenamev([GLib.path_get_dirname(file), '..', '..']);
+    const read = path => new TextDecoder().decode(
+        GLib.file_get_contents(GLib.build_filenamev([root, path]))[1]);
+    const names = Object.entries(LANGUAGES).map(([code, {name}]) => [code, name]);
+    const rust = [...read('src/lang.rs').matchAll(/Self::\w+ => "(.*?)",/g)].map(m => m[1]);
+    eq(names.map(([code]) => code).concat(names.map(([, name]) => name)), rust);
+    const schema = read('gnome/schemas/org.gnome.shell.extensions.volumemouse.gschema.xml');
+    const block = schema.split('volumemouse.language">')[1].split('</enum>')[0];
+    eq([...block.matchAll(/nick="(.*?)"/g)].map(m => m[1]),
+        ['system', ...names.map(([code]) => code)]);
 });
 
 test('the words are those of src/text.rs', () => {

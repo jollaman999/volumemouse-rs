@@ -1,6 +1,6 @@
-//! The words the user sees, in English, Korean, Japanese or Simplified
-//! Chinese after the display language of the OS. Pure data, tested
-//! on any OS.
+//! The words the user sees, in each [`Lang`]. Pure data, tested on any OS.
+
+use crate::lang::Lang;
 
 pub struct Text {
     /// Before the version number in the menu.
@@ -14,6 +14,9 @@ pub struct Text {
     pub settings: &'static str,
     /// The settings window's sections: this, `osd_window` and `hotkeys`.
     pub general: &'static str,
+    pub language: &'static str,
+    /// The choice of the language the OS has.
+    pub system_language: &'static str,
     pub osd_window: &'static str,
     pub hotkeys: &'static str,
     pub max_volume: &'static str,
@@ -63,6 +66,8 @@ const EN: Text = Text {
     exit: "Exit",
     settings: "Settings",
     general: "General",
+    language: "Language",
+    system_language: "As the system",
     osd_window: "Volume window",
     hotkeys: "Hotkeys",
     max_volume: "Maximum volume",
@@ -105,6 +110,8 @@ const KO: Text = Text {
     exit: "끝내기",
     settings: "설정",
     general: "일반",
+    language: "언어",
+    system_language: "시스템 설정 따르기",
     osd_window: "볼륨 창",
     hotkeys: "단축키",
     max_volume: "최대 볼륨",
@@ -147,6 +154,8 @@ const JA: Text = Text {
     exit: "終了",
     settings: "設定",
     general: "全般",
+    language: "言語",
+    system_language: "システムに合わせる",
     osd_window: "音量ウィンドウ",
     hotkeys: "ショートカット キー",
     max_volume: "最大音量",
@@ -189,6 +198,8 @@ const ZH_CN: Text = Text {
     exit: "退出",
     settings: "设置",
     general: "常规",
+    language: "语言",
+    system_language: "跟随系统",
     osd_window: "音量窗口",
     hotkeys: "快捷键",
     max_volume: "最大音量",
@@ -222,20 +233,192 @@ const ZH_CN: Text = Text {
     defaults: "恢复默认值",
 };
 
-/// Primary languages of a Windows LANGID.
-const LANG_CHINESE: u16 = 0x04;
-const LANG_JAPANESE: u16 = 0x11;
-const LANG_KOREAN: u16 = 0x12;
+const ZH_TW: Text = Text {
+    version: "版本",
+    step: "音量調整幅度",
+    osd: "顯示調整後的音量",
+    keep_mute: "保持靜音",
+    start: "登入時啟動",
+    exit: "結束",
+    settings: "設定",
+    general: "一般",
+    language: "語言",
+    system_language: "跟隨系統",
+    osd_window: "音量視窗",
+    hotkeys: "快速鍵",
+    max_volume: "最大音量",
+    osd_style: "樣式",
+    style_off: "關閉",
+    style_horizontal: "水平長條",
+    style_vertical: "垂直長條",
+    style_number: "僅數字",
+    osd_place: "位置",
+    place_taskbar: if cfg!(target_os = "macos") { "選單列旁" } else if cfg!(target_os = "linux") { "面板旁" } else { "工作列旁" },
+    place_bottom: "螢幕底部中央",
+    place_top: "螢幕頂端中央",
+    place_center: "螢幕正中央",
+    osd_size: "大小",
+    osd_time: "顯示時間",
+    osd_color: "色彩",
+    hot_up: "提高音量",
+    hot_down: "降低音量",
+    hot_mute: "靜音",
+    hot_mic_mute: "麥克風靜音",
+    hot_output: "下一個輸出裝置",
+    press_key: "請按下按鍵",
+    clear: "清除",
+    hotkey_taken: "其他程式正在使用此快速鍵",
+    output_device: "輸出裝置",
+    microphone: "麥克風",
+    cannot_mute: "無法靜音",
+    wheel_refused: "無法讀取滑鼠滾輪，因此不能用滾輪調整音量。快速鍵和選單仍可使用。",
+    use_extension: "在 GNOME 上，請改用 GNOME Shell 擴充套件 volumemouse-rs，不要使用本程式。",
+    no_hotkeys: "此桌面環境不支援程式使用快速鍵",
+    defaults: "還原預設值",
+};
 
-/// The text for a LANGID as `GetUserDefaultUILanguage` gives it. Every
-/// Chinese, Traditional too, gets Simplified Chinese; any other language
-/// English.
-pub fn for_langid(langid: u16) -> &'static Text {
-    match langid & 0x3ff {
-        LANG_KOREAN => &KO,
-        LANG_JAPANESE => &JA,
-        LANG_CHINESE => &ZH_CN,
-        _ => &EN,
+const DE: Text = Text {
+    version: "Version",
+    step: "Lautstärkeschritt",
+    osd: "Lautstärke anzeigen",
+    keep_mute: "Stumm bleiben",
+    start: "Autostart",
+    exit: "Beenden",
+    settings: "Einstellungen",
+    general: "Allgemein",
+    language: "Sprache",
+    system_language: "Wie das System",
+    osd_window: "Lautstärkefenster",
+    hotkeys: "Tastenkombinationen",
+    max_volume: "Maximale Lautstärke",
+    osd_style: "Stil",
+    style_off: "Aus",
+    style_horizontal: "Horizontaler Balken",
+    style_vertical: "Vertikaler Balken",
+    style_number: "Nur Zahl",
+    osd_place: "Position",
+    place_taskbar: if cfg!(target_os = "macos") { "Neben der Menüleiste" } else if cfg!(target_os = "linux") { "Neben der Leiste" } else { "Neben der Taskleiste" },
+    place_bottom: "Unten mittig",
+    place_top: "Oben mittig",
+    place_center: "Bildschirmmitte",
+    osd_size: "Größe",
+    osd_time: "Anzeigedauer",
+    osd_color: "Farbe",
+    hot_up: "Lautstärke erhöhen",
+    hot_down: "Lautstärke senken",
+    hot_mute: "Stummschaltung",
+    hot_mic_mute: "Mikrofon stumm",
+    hot_output: "Nächste Ausgabe",
+    press_key: "Taste drücken",
+    clear: "Leeren",
+    hotkey_taken: "Ein anderes Programm nutzt diese Tastenkombination",
+    output_device: "Ausgabegerät",
+    microphone: "Mikrofon",
+    cannot_mute: "Kann nicht stummgeschaltet werden",
+    wheel_refused: "Das Mausrad kann nicht gelesen werden und ändert die Lautstärke daher nicht. Tastenkombinationen und Menü funktionieren weiterhin.",
+    use_extension: "Verwenden Sie unter GNOME statt dieses Programms die GNOME-Shell-Erweiterung volumemouse-rs.",
+    no_hotkeys: "Dieser Desktop unterstützt keine Tastenkombinationen",
+    defaults: "Standardwerte wiederherstellen",
+};
+
+const FR: Text = Text {
+    version: "Version",
+    step: "Pas du volume",
+    osd: "Afficher le volume",
+    keep_mute: "Rester muet",
+    start: "Ouvrir à la connexion",
+    exit: "Quitter",
+    settings: "Paramètres",
+    general: "Général",
+    language: "Langue",
+    system_language: "Comme le système",
+    osd_window: "Fenêtre du volume",
+    hotkeys: "Raccourcis clavier",
+    max_volume: "Volume maximal",
+    osd_style: "Style",
+    style_off: "Désactivé",
+    style_horizontal: "Barre horizontale",
+    style_vertical: "Barre verticale",
+    style_number: "Nombre seul",
+    osd_place: "Position",
+    place_taskbar: if cfg!(target_os = "macos") { "Près de la barre des menus" } else if cfg!(target_os = "linux") { "Près du tableau de bord" } else { "Près de la barre des tâches" },
+    place_bottom: "En bas au centre",
+    place_top: "En haut au centre",
+    place_center: "Centre de l'écran",
+    osd_size: "Taille",
+    osd_time: "Durée d'affichage",
+    osd_color: "Couleur",
+    hot_up: "Monter le volume",
+    hot_down: "Baisser le volume",
+    hot_mute: "Muet",
+    hot_mic_mute: "Couper le micro",
+    hot_output: "Sortie suivante",
+    press_key: "Pressez une touche",
+    clear: "Effacer",
+    hotkey_taken: "Un autre programme utilise ce raccourci",
+    output_device: "Périphérique de sortie",
+    microphone: "Microphone",
+    cannot_mute: "Ne peut pas être coupé",
+    wheel_refused: "La molette de la souris ne peut pas être lue et ne changera donc pas le volume. Les raccourcis clavier et le menu fonctionnent toujours.",
+    use_extension: "Sous GNOME, utilisez l'extension volumemouse-rs pour GNOME Shell au lieu de ce programme.",
+    no_hotkeys: "Ce bureau ne propose pas de raccourcis aux programmes",
+    defaults: "Rétablir les valeurs par défaut",
+};
+
+const ES: Text = Text {
+    version: "Versión",
+    step: "Paso del volumen",
+    osd: "Mostrar el volumen",
+    keep_mute: "Mantener silenciado",
+    start: "Abrir al iniciar sesión",
+    exit: "Salir",
+    settings: "Configuración",
+    general: "General",
+    language: "Idioma",
+    system_language: "Como el sistema",
+    osd_window: "Ventana de volumen",
+    hotkeys: "Atajos de teclado",
+    max_volume: "Volumen máximo",
+    osd_style: "Estilo",
+    style_off: "Desactivado",
+    style_horizontal: "Barra horizontal",
+    style_vertical: "Barra vertical",
+    style_number: "Solo número",
+    osd_place: "Posición",
+    place_taskbar: if cfg!(target_os = "macos") { "Junto a la barra de menús" } else if cfg!(target_os = "linux") { "Junto al panel" } else { "Junto a la barra de tareas" },
+    place_bottom: "Abajo en el centro",
+    place_top: "Arriba en el centro",
+    place_center: "Centro de la pantalla",
+    osd_size: "Tamaño",
+    osd_time: "Tiempo en pantalla",
+    osd_color: "Color",
+    hot_up: "Subir volumen",
+    hot_down: "Bajar volumen",
+    hot_mute: "Silencio",
+    hot_mic_mute: "Silenciar micrófono",
+    hot_output: "Siguiente salida",
+    press_key: "Pulse una tecla",
+    clear: "Borrar",
+    hotkey_taken: "Otro programa usa este atajo",
+    output_device: "Dispositivo de salida",
+    microphone: "Micrófono",
+    cannot_mute: "No se puede silenciar",
+    wheel_refused: "No se puede leer la rueda del ratón, así que no cambiará el volumen. Los atajos de teclado y el menú siguen funcionando.",
+    use_extension: "En GNOME, use la extensión volumemouse-rs para GNOME Shell en lugar de este programa.",
+    no_hotkeys: "Este escritorio no ofrece atajos a los programas",
+    defaults: "Restaurar valores predeterminados",
+};
+
+pub fn of(lang: Lang) -> &'static Text {
+    match lang {
+        Lang::En => &EN,
+        Lang::Ko => &KO,
+        Lang::Ja => &JA,
+        Lang::ZhCn => &ZH_CN,
+        Lang::ZhTw => &ZH_TW,
+        Lang::De => &DE,
+        Lang::Fr => &FR,
+        Lang::Es => &ES,
     }
 }
 
@@ -245,20 +428,18 @@ mod tests {
 
     #[test]
     fn languages() {
-        assert_eq!(for_langid(0x0412).exit, KO.exit); // ko-KR
-        assert_eq!(for_langid(0x0411).exit, JA.exit); // ja-JP
-        assert_eq!(for_langid(0x0804).exit, ZH_CN.exit); // zh-CN
-        assert_eq!(for_langid(0x0404).exit, ZH_CN.exit); // zh-TW
-        assert_eq!(for_langid(0x0409).exit, EN.exit); // en-US
-        assert_eq!(for_langid(0x0407).exit, EN.exit); // de-DE
+        for (lang, exit) in [(Lang::Ko, "끝내기"), (Lang::ZhTw, "結束"), (Lang::De, "Beenden")] {
+            assert_eq!(of(lang).exit, exit);
+        }
     }
 
     #[test]
     fn every_text_is_set() {
-        for t in [&EN, &KO, &JA, &ZH_CN] {
+        for t in Lang::ALL.map(of) {
             // No `..`, so a new field does not compile until it is here.
             let Text {
-                version, step, osd, keep_mute, start, exit, settings, general, osd_window,
+                version, step, osd, keep_mute, start, exit, settings, general, language,
+                system_language, osd_window,
                 hotkeys, max_volume, osd_style, style_off, style_horizontal, style_vertical,
                 style_number, osd_place, place_taskbar, place_bottom, place_top, place_center,
                 osd_size, osd_time, osd_color, hot_up, hot_down, hot_mute, hot_mic_mute,
@@ -266,7 +447,8 @@ mod tests {
                 cannot_mute, wheel_refused, use_extension, no_hotkeys, defaults,
             } = *t;
             for s in [
-                version, step, osd, keep_mute, start, exit, settings, general, osd_window,
+                version, step, osd, keep_mute, start, exit, settings, general, language,
+                system_language, osd_window,
                 hotkeys, max_volume, osd_style, style_off, style_horizontal, style_vertical,
                 style_number, osd_place, place_taskbar, place_bottom, place_top, place_center,
                 osd_size, osd_time, osd_color, hot_up, hot_down, hot_mute, hot_mic_mute,

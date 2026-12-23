@@ -20,9 +20,9 @@ use super::x11::X11;
 use super::{Event, fonts, hotkeys, keys, logic};
 use crate::config::{Settings, Value};
 use crate::hotkey::Hotkey;
-use crate::text::Text;
+use crate::lang::Lang;
 use crate::ui::keys::Slot;
-use crate::ui::{self, Host};
+use crate::ui::{self, FontFile, Host};
 
 const NAME: &str = "volumemouse-rs";
 
@@ -312,12 +312,12 @@ struct Linux {
 }
 
 impl Host for Linux {
-    fn text(&self) -> &'static Text {
-        super::text()
+    fn system_language(&self) -> Lang {
+        super::system_language()
     }
 
-    fn fonts(&self) -> Vec<PathBuf> {
-        fonts::files()
+    fn fonts(&self, lang: Lang) -> Vec<FontFile> {
+        fonts::of(lang)
     }
 
     fn load(&self) -> Settings {

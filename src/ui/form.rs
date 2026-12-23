@@ -12,6 +12,7 @@ use super::keys::{Refused, Slot};
 use crate::config::{
     MAX_VOLUME_RANGE, OSD_MS_RANGE, OSD_SIZE_RANGE, OsdPlace, OsdStyle, STEP_RANGE, Settings,
 };
+use crate::lang::Lang;
 use crate::text::Text;
 
 pub const ROW_HEIGHT: f32 = 26.0;
@@ -19,11 +20,13 @@ pub const ROW_HEIGHT: f32 = 26.0;
 pub const FIELD_WIDTH: f32 = 170.0;
 /// The width of what follows a field: a slider's value or a button.
 pub const SIDE_WIDTH: f32 = 74.0;
-const LABEL_WIDTH: f32 = 152.0;
+pub const LABEL_WIDTH: f32 = 152.0;
 const SECTION_GAP: f32 = 12.0;
+/// Shows every language at once.
+const LIST_HEIGHT: f32 = 300.0;
 
 pub struct Form {
-    text: &'static Text,
+    pub text: &'static Text,
     pub settings: Settings,
     pub start: bool,
     /// The function whose hotkey field waits for a key.
@@ -37,6 +40,10 @@ pub struct Form {
     pub there: [Option<String>; Slot::ALL.len()],
     /// The defaults were asked for: all of them are to be stored.
     pub restored: bool,
+    /// Whether the list of languages is open.
+    pub listed: bool,
+    /// Languages whose own names no font draws.
+    pub no_font: Vec<Lang>,
 }
 
 impl Form {
@@ -51,12 +58,9 @@ impl Form {
             works: true,
             there: Default::default(),
             restored: false,
+            listed: false,
+            no_font: Vec::new(),
         }
-    }
-
-    #[cfg(test)]
-    pub fn text(&self) -> &'static Text {
-        self.text
     }
 
     /// Why a hotkey does not work, the one just refused first.
@@ -83,11 +87,24 @@ impl Form {
         row(ui, t.start, |ui| {
             ui.checkbox(&mut self.start, "");
         });
+        let before = s.language;
+        let no_font = &self.no_font;
+        let name = |lang: Option<Lang>| match lang {
+            None => t.system_language,
+            Some(lang) if no_font.contains(&lang) => lang.code(),
+            Some(lang) => lang.native_name(),
+        };
+        let all = std::iter::once(None).chain(Lang::ALL.map(Some));
+        let mut open = false;
+        row(ui, t.language, |ui| open = list(ui, "language", &mut s.language, all, name));
+        self.listed = open && s.language == before;
 
         ui.add_space(SECTION_GAP);
         section(ui, t.osd_window);
         let mut style = s.osd_style;
-        row(ui, t.osd_style, |ui| list(ui, "style", &mut style, OsdStyle::ALL, |v| style_name(v, t)));
+        row(ui, t.osd_style, |ui| {
+            list(ui, "style", &mut style, OsdStyle::ALL, |v| style_name(v, t));
+        });
         if style != s.osd_style {
             set_style(s, style);
         }
@@ -217,18 +234,21 @@ fn seconds_text(ms: f64) -> String {
     if ms % 100.0 == 0.0 { format!("{s:.1}") } else { s.to_string() }
 }
 
+/// Whether the list is open.
 fn list<T: Copy + PartialEq>(
     ui: &mut Ui,
     id: &str,
     value: &mut T,
     all: impl IntoIterator<Item = T>,
     name: impl Fn(T) -> &'static str,
-) {
-    egui::ComboBox::from_id_salt(id).selected_text(name(*value)).show_ui(ui, |ui| {
+) -> bool {
+    let list = egui::ComboBox::from_id_salt(id).selected_text(name(*value)).height(LIST_HEIGHT);
+    let shown = list.show_ui(ui, |ui| {
         for v in all {
             ui.selectable_value(value, v, name(v));
         }
     });
+    shown.inner.is_some()
 }
 
 /// A button in the color, which opens a slider for each of its parts.

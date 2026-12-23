@@ -177,7 +177,7 @@ fn listen(delegate: &Delegate) {
 /// the levels the device shows.
 fn monitor(mtm: MainThreadMarker) {
     if !watch(NSEventMask::ScrollWheel, NSEventMask::OtherMouseUp) {
-        show_error(mtm, settings::text().wheel_refused);
+        show_error(mtm, settings::text(&settings::load()).wheel_refused);
     }
     watch(NSEventMask::SystemDefined, NSEventMask::empty());
 }
@@ -321,7 +321,7 @@ impl App {
             }
             Slot::MicMute => {
                 if let Some(level) = audio::toggle_microphone() {
-                    let t = settings::text();
+                    let t = settings::text(&self.settings);
                     let state = match level {
                         Some(level) if level.muted => t.hot_mute.to_string(),
                         Some(level) => format!("{}%", level.percent),

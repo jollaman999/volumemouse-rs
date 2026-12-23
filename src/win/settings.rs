@@ -25,8 +25,8 @@ use windows::core::{HSTRING, PCWSTR, w};
 use super::hotkeys;
 use crate::config::{Settings, Value};
 use crate::hotkey::Hotkey;
-use crate::text::Text;
-use crate::ui::{self, Host};
+use crate::lang::{self, Lang};
+use crate::ui::{self, FontFile, Host};
 
 const KEY: PCWSTR = w!("Software\\volumemouse-rs");
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -48,6 +48,11 @@ pub fn save(settings: &Settings) {
             Value::Text(t) => write_string(KEY, name, &t),
         }
     }
+}
+
+/// The Windows display language.
+pub fn system_language() -> Lang {
+    lang::from_langid(unsafe { GetUserDefaultUILanguage() })
 }
 
 /// Whether the Run value starts this very exe.
@@ -174,10 +179,6 @@ pub fn window() -> Result<(), String> {
 /// How long the settings window waits for the running program.
 const ANSWER_MS: u32 = 1000;
 
-const LANG_CHINESE: u16 = 0x04;
-const LANG_JAPANESE: u16 = 0x11;
-const LANG_KOREAN: u16 = 0x12;
-
 /// Sends a message to the running program and waits for its answer, 0
 /// without one.
 fn tell(message: u32, wp: usize) -> usize {
@@ -201,20 +202,21 @@ fn tell(message: u32, wp: usize) -> usize {
 struct Windows;
 
 impl Host for Windows {
-    fn text(&self) -> &'static Text {
-        super::text()
+    fn system_language(&self) -> Lang {
+        system_language()
     }
 
-    fn fonts(&self) -> Vec<PathBuf> {
-        let names: &[&str] = match unsafe { GetUserDefaultUILanguage() } & 0x3ff {
-            LANG_KOREAN => &["malgun.ttf", "gulim.ttc"],
-            LANG_JAPANESE => &["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc"],
-            LANG_CHINESE => &["msyh.ttc", "simsun.ttc"],
-            _ => &["segoeui.ttf"],
+    fn fonts(&self, lang: Lang) -> Vec<FontFile> {
+        let names: &[&str] = match lang {
+            Lang::Ko => &["malgun.ttf", "gulim.ttc"],
+            Lang::Ja => &["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc"],
+            Lang::ZhCn => &["msyh.ttc", "simsun.ttc"],
+            Lang::ZhTw => &["msjh.ttc", "mingliu.ttc"],
+            Lang::En | Lang::De | Lang::Fr | Lang::Es => &["segoeui.ttf"],
         };
         let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
         let dir = PathBuf::from(windows).join("Fonts");
-        names.iter().map(|name| dir.join(name)).collect()
+        names.iter().map(|name| FontFile { path: dir.join(name), index: 0 }).collect()
     }
 
     fn load(&self) -> Settings {

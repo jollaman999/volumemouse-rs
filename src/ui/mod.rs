@@ -13,15 +13,25 @@ use eframe::egui::{self, vec2};
 use crate::config::{Settings, Value};
 use crate::hotkey::Hotkey;
 use crate::icon;
-use crate::text::{self, Text};
+use crate::lang::Lang;
+use crate::text;
 use form::Form;
 use keys::{Keys, Press};
 
+/// A font in a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontFile {
+    pub path: PathBuf,
+    /// Its place in a collection, 0 in other files.
+    pub index: u32,
+}
+
 /// What the window needs from the OS.
 pub trait Host {
-    fn text(&self) -> &'static Text;
-    /// Font files that draw [`Host::text`], best first.
-    fn fonts(&self) -> Vec<PathBuf>;
+    /// The language to talk in unless the settings name one.
+    fn system_language(&self) -> Lang;
+    /// Fonts for the language, best first. Not all have to exist.
+    fn fonts(&self, lang: Lang) -> Vec<FontFile>;
     fn load(&self) -> Settings;
     /// Stores the settings and has the running program read them again.
     fn save(&self, settings: &Settings);
@@ -70,15 +80,20 @@ const READ_EVERY: f64 = 0.5;
 /// How long the window's place may take to follow a new scale, in seconds.
 const SETTLED_AFTER: f64 = 1.0;
 
-/// Whose text needs no font of the OS.
-const LANGID_EN_US: u16 = 0x0409;
-
 const ICON_SIZE: u32 = 64;
 const ICON_RGB: [u8; 3] = [0x00, 0x78, 0xd4];
 
 /// The window's title, by which a second start finds the first window.
 pub fn title(host: &dyn Host) -> String {
-    format!("{} - volumemouse-rs", host.text().settings)
+    title_in(language(host, &host.load()))
+}
+
+fn title_in(lang: Lang) -> String {
+    format!("{} - volumemouse-rs", text::of(lang).settings)
+}
+
+fn language(host: &dyn Host, settings: &Settings) -> Lang {
+    settings.language.unwrap_or_else(|| host.system_language())
 }
 
 /// The empty one leaves the bundle's own icon in the Dock.
@@ -95,8 +110,8 @@ fn window_icon() -> egui::IconData {
 
 /// Shows the window until it is closed.
 pub fn run(host: &dyn Host) -> Result<(), String> {
-    let (fonts, text) = fonts(host);
-    let height = content_height(&fonts, text);
+    let drawn = Drawn::new(host, language(host, &host.load()), false);
+    let height = drawn.height();
     let mut result = Ok(());
     for renderer in RENDERERS {
         let options = eframe::NativeOptions {
@@ -110,13 +125,13 @@ pub fn run(host: &dyn Host) -> Result<(), String> {
             centered: true,
             ..Default::default()
         };
-        let fonts = fonts.clone();
+        let drawn = drawn.clone();
         result = eframe::run_native(
             &title(host),
             options,
             Box::new(move |cc| {
-                prepare(&cc.egui_ctx, fonts);
-                Ok(Box::new(Window::new(host, text, height)))
+                prepare(&cc.egui_ctx, drawn.fonts.clone());
+                Ok(Box::new(Window::new(host, drawn, height)))
             }),
         )
         .map_err(|e| e.to_string());
@@ -127,19 +142,75 @@ pub fn run(host: &dyn Host) -> Result<(), String> {
     result
 }
 
-/// egui's fonts with the OS's own font first, and the text to show:
-/// English when no font for the user's language can be read.
-fn fonts(host: &dyn Host) -> (egui::FontDefinitions, &'static Text) {
-    let mut fonts = egui::FontDefinitions::default();
-    let Some(bytes) = host.fonts().iter().find_map(|path| std::fs::read(path).ok()) else {
-        return (fonts, text::for_langid(LANGID_EN_US));
-    };
-    let name = "system".to_string();
-    fonts.font_data.insert(name.clone(), Arc::new(centered(bytes, 0)));
-    for family in fonts.families.values_mut() {
-        family.insert(0, name.clone());
+/// What a language is drawn with.
+#[derive(Clone)]
+struct Drawn {
+    /// The language asked for.
+    lang: Lang,
+    /// Whether the names of the other languages were asked for too.
+    names: bool,
+    fonts: egui::FontDefinitions,
+    /// The language to show: English when no font has the letters of `lang`.
+    shown: Lang,
+    /// Languages found to have no font for their names.
+    no_font: Vec<Lang>,
+}
+
+impl Drawn {
+    /// egui's fonts with the OS's own font for `lang` first and, for
+    /// `names`, those that have the letters still missing last.
+    fn new(host: &dyn Host, lang: Lang, names: bool) -> Self {
+        let fonts = egui::FontDefinitions::default();
+        let mut drawn = Self { lang, names, fonts, shown: lang, no_font: Vec::new() };
+        if !drawn.add(host, lang, 0) && lang.needs_font() {
+            drawn.shown = Lang::En;
+            drawn.no_font.push(lang);
+            drawn.add(host, Lang::En, 0);
+        }
+        // Simplified Chinese fonts mostly have the other two's letters.
+        for other in [Lang::Ko, Lang::ZhCn, Lang::Ja, Lang::ZhTw] {
+            let wanted = names && other != lang && !has(&drawn.fonts, other);
+            if wanted && !drawn.add(host, other, usize::MAX) {
+                drawn.no_font.push(other);
+            }
+        }
+        drawn
     }
-    (fonts, host.text())
+
+    /// Puts the first font there is for a language at a place among the
+    /// others. False without one that has its letters.
+    fn add(&mut self, host: &dyn Host, lang: Lang, place: usize) -> bool {
+        let found = host.fonts(lang).into_iter().find_map(|file| {
+            let data = Arc::new(centered(std::fs::read(&file.path).ok()?, file.index));
+            let mut alone = egui::FontDefinitions::empty();
+            insert(&mut alone, lang, data.clone(), 0);
+            has(&alone, lang).then_some(data)
+        });
+        let any = found.is_some();
+        if let Some(data) = found {
+            insert(&mut self.fonts, lang, data, place);
+        }
+        any
+    }
+
+    fn height(&self) -> f32 {
+        content_height(&self.fonts, self.shown)
+    }
+}
+
+fn insert(fonts: &mut egui::FontDefinitions, lang: Lang, data: Arc<egui::FontData>, place: usize) {
+    let name = format!("system-{}", lang.code());
+    fonts.font_data.insert(name.clone(), data);
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        let family = fonts.families.entry(family).or_default();
+        family.insert(place.min(family.len()), name.clone());
+    }
+}
+
+/// Whether the fonts have the letters of a language, going by its name.
+fn has(fonts: &egui::FontDefinitions, lang: Lang) -> bool {
+    let mut fonts = egui::epaint::text::Fonts::new(Default::default(), fonts.clone());
+    fonts.has_glyphs(&egui::FontId::proportional(14.0), lang.native_name())
 }
 
 /// Font `index` of a file, drawn in the middle of its lines: egui puts all
@@ -193,10 +264,10 @@ fn prepare(ctx: &egui::Context, fonts: egui::FontDefinitions) {
 }
 
 /// The height of everything in the window, laid out without one.
-fn content_height(fonts: &egui::FontDefinitions, text: &'static Text) -> f32 {
+fn content_height(fonts: &egui::FontDefinitions, lang: Lang) -> f32 {
     let ctx = egui::Context::default();
     prepare(&ctx, fonts.clone());
-    let mut form = Form::new(text, Settings::default(), false);
+    let mut form = Form::new(text::of(lang), Settings::default(), false);
     let mut height = 0.0;
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(WIDTH, 4000.0))),
@@ -214,6 +285,7 @@ fn content_height(fonts: &egui::FontDefinitions, text: &'static Text) -> f32 {
 struct Window<'a> {
     host: &'a dyn Host,
     form: Form,
+    drawn: Drawn,
     /// The settings and the sign-in start as last stored or read.
     stored: (Settings, bool),
     read_at: f64,
@@ -227,11 +299,14 @@ struct Window<'a> {
 }
 
 impl<'a> Window<'a> {
-    fn new(host: &'a dyn Host, text: &'static Text, height: f32) -> Self {
+    fn new(host: &'a dyn Host, drawn: Drawn, height: f32) -> Self {
         let stored = (host.load(), host.starts_at_sign_in());
+        let mut form = Form::new(text::of(drawn.shown), stored.0, stored.1);
+        form.no_font.clone_from(&drawn.no_font);
         Self {
             host,
-            form: Form::new(text, stored.0, stored.1),
+            form,
+            drawn,
             stored,
             read_at: 0.0,
             keys: Keys::default(),
@@ -265,6 +340,28 @@ impl<'a> Window<'a> {
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(place));
         }
         ctx.request_repaint_after_secs(0.1);
+    }
+
+    /// Takes on the language chosen, and draws the names of all of them
+    /// once their list is open.
+    fn speak(&mut self, ctx: &egui::Context, now: f64) {
+        let lang = language(self.host, &self.form.settings);
+        let changed = lang != self.drawn.lang;
+        let names = self.form.listed || (self.drawn.names && !changed);
+        if !changed && names == self.drawn.names {
+            return;
+        }
+        self.drawn = Drawn::new(self.host, lang, names);
+        self.form.text = text::of(self.drawn.shown);
+        self.form.no_font.clone_from(&self.drawn.no_font);
+        ctx.set_fonts(self.drawn.fonts.clone());
+        if changed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_in(lang)));
+            // The next frame fits the window to the new height.
+            self.height = self.drawn.height();
+            self.fitted = self.fitted.map(|(screen, _)| (screen, now));
+        }
+        ctx.request_repaint();
     }
 
     /// Stores a change once no mouse button is down, so a drag is stored
@@ -428,6 +525,7 @@ impl eframe::App for Window<'_> {
         });
         let (now, pointer_down) = ctx.input(|i| (i.time, i.pointer.any_down()));
         let changed = self.sync(now, pointer_down);
+        self.speak(&ctx, now);
         self.lend(now);
         if changed || self.form.waiting.is_some() {
             ctx.request_repaint();
@@ -463,11 +561,11 @@ mod tests {
     }
 
     impl Host for Fake {
-        fn text(&self) -> &'static Text {
-            text::for_langid(0x0412)
+        fn system_language(&self) -> Lang {
+            Lang::Ko
         }
-        fn fonts(&self) -> Vec<PathBuf> {
-            vec!["/nowhere/font.ttf".into()]
+        fn fonts(&self, _: Lang) -> Vec<FontFile> {
+            vec![FontFile { path: "/nowhere/font.ttf".into(), index: 0 }]
         }
         fn load(&self) -> Settings {
             self.settings.get().unwrap_or_default()
@@ -497,7 +595,7 @@ mod tests {
     }
 
     fn window(host: &Fake) -> Window<'_> {
-        Window::new(host, host.text(), 0.0)
+        Window::new(host, Drawn::new(host, host.system_language(), false), 0.0)
     }
 
     #[test]
@@ -595,6 +693,7 @@ mod tests {
             hot_mute: Hotkey::parse("F9"),
             hot_mic_mute: Hotkey::parse("Shift+Win+M"),
             hot_output: Hotkey::parse("Ctrl+]"),
+            language: Some(Lang::ZhTw),
         };
         let default = Settings::default();
         assert_eq!(with_changes(default, &default, &changed), changed);
@@ -633,7 +732,7 @@ mod tests {
             osd_color: 0x010203,
             ..Settings::default()
         };
-        let mut form = Form::new(text::for_langid(LANGID_EN_US), odd, false);
+        let mut form = Form::new(text::of(Lang::En), odd, false);
         // Tab goes into each value box and out of it again.
         for _ in 0..60 {
             for pressed in [true, false] {
@@ -710,11 +809,11 @@ mod tests {
         assert!(!w.sync(READ_EVERY / 2.0, false));
         assert!(w.sync(READ_EVERY, false));
         assert!(!w.sync(READ_EVERY * 1.5, false));
-        assert_eq!(w.form.warning().as_deref(), Some(w.form.text().hotkey_taken));
+        assert_eq!(w.form.warning().as_deref(), Some(w.form.text.hotkey_taken));
         // What was just refused comes first.
         let used = Hotkey::parse("F9").unwrap();
         w.form.refused = Some(keys::Refused::UsedBy(keys::Slot::Up, used));
-        assert_ne!(w.form.warning().as_deref(), Some(w.form.text().hotkey_taken));
+        assert_ne!(w.form.warning().as_deref(), Some(w.form.text.hotkey_taken));
         w.form.refused = None;
         host.missing.set([false; 5]);
         assert!(w.sync(READ_EVERY * 2.0, false));
@@ -786,21 +885,96 @@ mod tests {
         let host = Fake::default();
         let mut w = window(&host);
         w.form.works = false;
-        assert_eq!(w.form.warning().as_deref(), Some(w.form.text().no_hotkeys));
+        assert_eq!(w.form.warning().as_deref(), Some(w.form.text.no_hotkeys));
         w.sync(READ_EVERY, false);
         assert_eq!(w.form.warning(), None);
     }
 
     #[test]
     fn english_without_a_font() {
-        let (_, t) = fonts(&Fake::default());
-        assert_eq!(t.settings, text::for_langid(LANGID_EN_US).settings);
+        let shown = |lang| {
+            let drawn = Drawn::new(&Fake::default(), lang, false);
+            (drawn.shown, drawn.no_font)
+        };
+        assert_eq!(shown(Lang::Ko), (Lang::En, vec![Lang::Ko]));
+        // egui's own fonts have its letters.
+        assert_eq!(shown(Lang::De), (Lang::De, vec![]));
+        let names = Drawn::new(&Fake::default(), Lang::Fr, true);
+        assert_eq!(names.no_font, [Lang::Ko, Lang::ZhCn, Lang::Ja, Lang::ZhTw]);
+    }
+
+    /// About how much wider than egui's own font DejaVu Sans is, the widest
+    /// of the systems'.
+    const WIDEST: f32 = 1.15;
+
+    #[test]
+    fn every_language_fits() {
+        let ctx = egui::Context::default();
+        prepare(&ctx, egui::FontDefinitions::default());
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let width = |text: &str| {
+            // East Asian letters are as wide as they are high.
+            let wide = text.chars().filter(|&c| c >= '\u{1100}').count() as f32;
+            let rest: String = text.chars().filter(|&c| c < '\u{1100}').collect();
+            let font = egui::FontId::proportional(14.0);
+            let galley = ctx.fonts_mut(|f| f.layout_no_wrap(rest, font, egui::Color32::WHITE));
+            wide * 14.0 + galley.size().x * WIDEST
+        };
+        let row = WIDTH - MARGIN.sum().x;
+        let padding = 2.0 * 10.0;
+        let mut long = Vec::new();
+        for lang in Lang::ALL {
+            let t = text::of(lang);
+            let labels = [
+                t.step, t.max_volume, t.keep_mute, t.start, t.language, t.osd_style, t.osd_place,
+                t.osd_size, t.osd_time, t.osd_color, t.hot_up, t.hot_down, t.hot_mute,
+                t.hot_mic_mute, t.hot_output,
+            ];
+            let choices = [
+                t.system_language, t.style_off, t.style_horizontal, t.style_vertical,
+                t.style_number, t.place_taskbar, t.place_bottom, t.place_top, t.place_center,
+            ];
+            // A list may take the place of the button next to it, and has
+            // an arrow.
+            let choice = row - form::LABEL_WIDTH - 8.0 - padding - 8.0 - 18.0;
+            for (texts, room) in [
+                (&labels[..], form::LABEL_WIDTH),
+                (&choices[..], choice),
+                (&[t.press_key][..], form::FIELD_WIDTH - padding),
+                (&[t.clear][..], form::SIDE_WIDTH - padding),
+                (&[t.hotkey_taken, t.no_hotkeys][..], row),
+                (&[t.defaults][..], row - padding),
+            ] {
+                let wide = texts.iter().filter(|text| width(text) > room);
+                long.extend(wide.map(|text| format!("{lang:?} {text}: {} > {room}", width(text))));
+            }
+        }
+        assert!(long.is_empty(), "{long:#?}");
+    }
+
+    #[test]
+    fn a_language_is_shown_at_once() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        let ctx = egui::Context::default();
+        let mut choose = |lang| {
+            w.form.settings.language = lang;
+            w.sync(0.1, false);
+            w.speak(&ctx, 0.0);
+            (w.form.text.exit, w.form.no_font.clone())
+        };
+        assert_eq!(choose(Some(Lang::De)), ("Beenden", vec![]));
+        assert_eq!(host.load().language, Some(Lang::De));
+        assert_eq!(choose(Some(Lang::Ja)), ("Exit", vec![Lang::Ja]));
+        assert_eq!(choose(Some(Lang::Es)), ("Salir", vec![]));
+        assert_eq!(choose(None), ("Exit", vec![Lang::Ko]));
+        assert_eq!(title(&host), "설정 - volumemouse-rs");
     }
 
     #[test]
     fn height_fits_a_small_screen() {
-        let height = content_height(&egui::FontDefinitions::default(), text::for_langid(0));
-        assert!((400.0..640.0).contains(&height), "{height}");
+        let height = content_height(&egui::FontDefinitions::default(), Lang::En);
+        assert!((400.0..670.0).contains(&height), "{height}");
     }
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> egui::Rect {
