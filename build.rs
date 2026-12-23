@@ -198,7 +198,6 @@ fn version_numbers() -> [String; 4] {
 fn version_info() -> String {
     let numbers = version_numbers().join(",");
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
-    let description = std::env::var("CARGO_PKG_DESCRIPTION").unwrap_or_default();
     // Cargo joins several authors with a colon.
     let authors = std::env::var("CARGO_PKG_AUTHORS")
         .unwrap_or_default()
@@ -207,7 +206,8 @@ fn version_info() -> String {
     let copyright = format!("Copyright (c) {COPYRIGHT_YEAR} {authors}. {license}");
     let strings = [
         ("CompanyName", authors),
-        ("FileDescription", description),
+        // What Windows calls the program, in the head of its notifications too.
+        ("FileDescription", "volumemouse-rs".to_string()),
         ("FileVersion", version.clone()),
         ("InternalName", "volumemouse-rs".to_string()),
         ("LegalCopyright", copyright),
