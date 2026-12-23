@@ -47,7 +47,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Result, w};
 
 use super::taskbar;
-use crate::turn::{self, Area, Asked, Measurer, Place, Sight, Unseen, Went};
+use crate::turn::{self, Area, Asked, Measurer, Place, Places, Sight, Unseen, Went};
 
 /// Posted when the hook saw the wheel turn: [`seen`] has it.
 pub const WM_WHEEL: u32 = WM_APP + 4;
@@ -78,6 +78,9 @@ const MEASURE_TRIES: u32 = 4;
 /// come later.
 const RETRY_EVERY: Duration = Duration::from_millis(500);
 const RETRIES: u32 = 20;
+/// The same while the cursor brings out a taskbar that hides, which has no
+/// icons until it is there. See [`turn::quick_left`].
+const QUICK_EVERY: Duration = Duration::from_millis(100);
 
 /// See [`patience`].
 const PATIENCE_MS: u32 = 300;
@@ -111,6 +114,7 @@ struct Bar {
 }
 
 static BARS: Mutex<Vec<Bar>> = Mutex::new(Vec::new());
+static PLACES: Mutex<Places> = Mutex::new(Places::new());
 
 /// A taskbar and the element that is the icon on it.
 #[derive(Clone, PartialEq)]
@@ -132,6 +136,17 @@ static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
 
 fn bars() -> MutexGuard<'static, Vec<Bar>> {
     BARS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn places() -> MutexGuard<'static, Places> {
+    PLACES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps where an icon was that is now at `icon` or gone.
+fn keep_place(bar: &Bar, icon: Option<Area>) {
+    if let Some(old) = bar.icon.filter(|_| bar.icon != icon) {
+        places().left(bar.hwnd, old, unsafe { GetTickCount() });
+    }
 }
 
 fn known_buttons() -> MutexGuard<'static, Vec<Button>> {
@@ -226,17 +241,39 @@ pub fn covers(pt: POINT) -> bool {
     place(pt).is_some_and(|(p, _)| p == Place::Icon)
 }
 
+/// Whether `pt` is where the icon was not long ago.
+fn covered(pt: POINT) -> bool {
+    let now = unsafe { GetTickCount() };
+    bars().iter().any(|bar| {
+        let on = |at, icon| turn::place(at, Some(icon), pt.x, pt.y) == Place::Icon;
+        bar.area().is_some_and(|at| places().of(bar.hwnd, now).any(|icon| on(at, icon)))
+    })
+}
+
 /// Whether the hook has to be there with the cursor at `pt`.
 pub fn near(pt: POINT) -> bool {
     let bar = bars().iter().find(|b| b.area().is_some_and(|a| b.near(a, pt))).copied();
     bar.is_some_and(|b| taskbar::at(pt) == Some(window(b.hwnd)))
 }
 
+fn monitor_of(bar: HWND) -> Option<Area> {
+    monitor_area(unsafe { MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST) })
+}
+
+/// Whether all of the taskbar is on the screen. Explorer tells of no icons
+/// on one that is hidden.
+fn shown(bar: HWND) -> bool {
+    let mut r = RECT::default();
+    if unsafe { GetWindowRect(bar, &mut r) }.is_err() {
+        return true;
+    }
+    monitor_of(bar).is_none_or(|m| area(r).moved_into(m) == area(r))
+}
+
 /// Whether `pt` is near the icon once the taskbar is there and on top.
 fn may_become_near(pt: POINT) -> bool {
     bars().iter().any(|bar| {
-        let monitor = monitor_area(unsafe { MonitorFromWindow(window(bar.hwnd), MONITOR_DEFAULTTONEAREST) });
-        let (Some(now), Some(monitor)) = (bar.area(), monitor) else {
+        let (Some(now), Some(monitor)) = (bar.area(), monitor_of(window(bar.hwnd))) else {
             return false;
         };
         bar.near(now, pt) || bar.near(now.moved_into(monitor), pt)
@@ -502,11 +539,12 @@ fn find_loop(asked: Receiver<Ask>) {
         return;
     };
     let mut tries = 0;
+    let mut quick = 0;
     loop {
         let first = if tries == 0 {
             asked.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
-            asked.recv_timeout(RETRY_EVERY)
+            asked.recv_timeout(if quick > 0 { QUICK_EVERY } else { RETRY_EVERY })
         };
         let (first, again) = match first {
             Ok(ask) => (ask, false),
@@ -520,14 +558,18 @@ fn find_loop(asked: Receiver<Ask>) {
         let bars = taskbar::all();
         let old = known_buttons().clone();
         let mut buttons = Vec::new();
-        // The taskbars that did not answer.
+        // The taskbars that did not answer, or not for now.
         let mut silent = Vec::new();
+        let mut hidden = false;
         for hwnd in &bars {
             let raw = hwnd.0 as isize;
+            let shown = shown(*hwnd);
             match finder.find(*hwnd) {
-                Ok(button) => buttons.extend(button.map(|b| Button(raw, b))),
-                Err(_) => {
+                Ok(Some(button)) => buttons.push(Button(raw, button)),
+                Ok(None) if shown => {}
+                _ => {
                     silent.push(raw);
+                    hidden |= !shown && known(*hwnd).is_none();
                     buttons.extend(old.iter().filter(|b| b.0 == raw).cloned());
                 }
             }
@@ -552,6 +594,7 @@ fn find_loop(asked: Receiver<Ask>) {
         if failed {
             LOOK_S.store(1, Ordering::Relaxed);
         }
+        quick = turn::quick_left(quick, hidden, !again);
         tries = turn::searches_left(tries, !buttons.is_empty(), failed, !again);
         *known_buttons() = buttons;
         store(found);
@@ -577,6 +620,7 @@ fn measure_loop(asked: Receiver<Asked>, finder: Sender<Ask>) {
             if icon.is_some() && known_buttons().contains(button) {
                 measured.push(button.0);
                 for bar in bars().iter_mut().filter(|b| b.hwnd == button.0 && b.icon != icon) {
+                    keep_place(bar, icon);
                     bar.icon = icon;
                     moved = true;
                 }
@@ -593,6 +637,9 @@ fn measure_loop(asked: Receiver<Asked>, finder: Sender<Ask>) {
 fn store(found: Vec<Bar>) {
     let mut bars = bars();
     if *bars != found {
+        for bar in bars.iter() {
+            keep_place(bar, found.iter().find(|b| b.hwnd == bar.hwnd).and_then(|b| b.icon));
+        }
         *bars = found;
         drop(bars);
         // The icon may have come to where the cursor is.
@@ -798,7 +845,7 @@ unsafe extern "system" fn on_mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
             renew();
         }
         if turned {
-            let went = Sight { near, icon: covers(pt), measured, late: late || stuck(now) }.went();
+            let went = Sight { near, icon: covers(pt), measured, was: covered(pt), late: late || stuck(now) }.went();
             let delta = i32::from((event.mouseData >> 16) as i16);
             if tell(Seen { time: event.time, delta, pt, made, went, since: now }) && went == Went::Kept {
                 saw(made, time);

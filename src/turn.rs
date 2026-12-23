@@ -269,6 +269,16 @@ pub fn searches_left(left: u32, found: bool, failed: bool, asked: bool) -> u32 {
     if found { left.min(FEW_SEARCHES) } else { left }
 }
 
+/// How many of those come at once after another, with `left` until now: after
+/// one that was `asked` for as the cursor came to a taskbar still `hidden`.
+pub fn quick_left(left: u32, hidden: bool, asked: bool) -> u32 {
+    match (hidden, asked) {
+        (false, _) => 0,
+        (true, true) => FEW_SEARCHES,
+        (true, false) => left.saturating_sub(1),
+    }
+}
+
 /// Asks for a measurement. The answer sent there is whether it is known
 /// from it where all icons are.
 pub type Asked = Option<Sender<bool>>;
@@ -339,6 +349,31 @@ pub fn stuck(first: Option<u32>, now: u32) -> bool {
     first.is_some_and(|t| now.wrapping_sub(t) > STUCK_MS)
 }
 
+/// How long the icon may well come back to where it was, in milliseconds.
+/// It does when another icon beside it only shows for a while.
+const BACK_MS: u32 = 60_000;
+
+/// Where the icons were before they moved, each on its taskbar.
+pub struct Places(Vec<(isize, Area, u32)>);
+
+impl Places {
+    pub const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    /// The icon of a taskbar is no longer there.
+    pub fn left(&mut self, bar: isize, icon: Area, now: u32) {
+        self.0.retain(|&(b, i, t)| (b, i) != (bar, icon) && now.wrapping_sub(t) <= BACK_MS);
+        self.0.push((bar, icon, now));
+    }
+
+    /// Where the icon of a taskbar was not long ago.
+    pub fn of(&self, bar: isize, now: u32) -> impl Iterator<Item = Area> {
+        let lately = self.0.iter().filter(move |p| p.0 == bar && now.wrapping_sub(p.2) <= BACK_MS);
+        lately.map(|p| p.1)
+    }
+}
+
 /// Where a turn goes that the hook saw.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Went {
@@ -361,17 +396,20 @@ pub struct Sight {
     pub icon: bool,
     /// Whether that was just now.
     pub measured: bool,
+    /// Where the icon was not long ago, by [`Places`].
+    pub was: bool,
     /// Whether Windows no longer waits for the hook, or nobody counts what
     /// the hook keeps.
     pub late: bool,
 }
 
 impl Sight {
-    /// Next to the icon it is only kept when the icon may be there by now.
+    /// Next to the icon it is only kept when the icon may be there by now,
+    /// or by the time Windows gets it.
     pub fn went(self) -> Went {
         match self {
             Self { near: false, .. } => Went::On,
-            Self { late: false, icon: true, .. } | Self { late: false, measured: false, .. } => Went::Kept,
+            Self { late: false, icon, measured, was, .. } if icon || was || !measured => Went::Kept,
             Self { icon: true, .. } => Went::ToIcon,
             _ => Went::Beside,
         }
@@ -722,7 +760,7 @@ mod tests {
 
     #[test]
     fn where_a_turn_goes() {
-        let went = |near, icon, measured, late| Sight { near, icon, measured, late }.went();
+        let went = |near, icon, measured, late| Sight { near, icon, measured, was: false, late }.went();
         assert_eq!(went(true, true, true, false), Went::Kept);
         assert_eq!(went(true, false, true, false), Went::Beside);
         // The icon may have moved there.
@@ -734,6 +772,43 @@ mod tests {
             // Under another window.
             assert_eq!(went(false, true, measured, false), Went::On);
         }
+        // The icon may be back there by the time Windows gets the turn.
+        let was = Sight { near: true, icon: false, measured: true, was: true, late: false };
+        assert_eq!(was.went(), Went::Kept);
+        assert_eq!(Sight { late: true, ..was }.went(), Went::Beside);
+        assert_eq!(Sight { near: false, ..was }.went(), Went::On);
+    }
+
+    #[test]
+    fn quick_searches_end() {
+        let mut left = quick_left(0, true, true);
+        let mut times = 0;
+        while left > 0 {
+            times += 1;
+            left = quick_left(left, true, false);
+        }
+        assert_eq!(times, FEW_SEARCHES);
+        assert_eq!(quick_left(3, false, true), 0);
+        assert_eq!(quick_left(3, false, false), 0);
+        assert_eq!(quick_left(0, true, false), 0);
+    }
+
+    #[test]
+    fn places_the_icon_left_are_kept_for_a_while() {
+        let other = Area { left: ICON.left - 24, right: ICON.right - 24, ..ICON };
+        let of = |p: &Places, bar, now| p.of(bar, now).collect::<Vec<_>>();
+        let mut p = Places::new();
+        let start = u32::MAX - 5;
+        p.left(1, ICON, start);
+        p.left(2, other, start);
+        assert_eq!(of(&p, 1, start.wrapping_add(BACK_MS)), [ICON]);
+        assert_eq!(of(&p, 1, start.wrapping_add(BACK_MS + 1)), []);
+        assert_eq!(of(&p, 3, start), []);
+        p.left(1, other, start.wrapping_add(10));
+        p.left(1, ICON, start.wrapping_add(20));
+        assert_eq!(of(&p, 1, start.wrapping_add(20)), [other, ICON]);
+        p.left(1, other, start.wrapping_add(BACK_MS * 2));
+        assert_eq!(p.0.len(), 1);
     }
 
     #[test]
