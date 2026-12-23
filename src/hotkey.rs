@@ -104,9 +104,157 @@ fn key_name(vk: u16) -> String {
     }
 }
 
+/// What takes hotkeys from the OS, each under its place in the list.
+pub trait Registrar {
+    fn is_down(&self, vk: u16) -> bool;
+    /// False when something else has the hotkey.
+    fn register(&mut self, id: usize, hotkey: Hotkey) -> bool;
+    fn unregister(&mut self, id: usize);
+}
+
+/// What is still to be done after [`Held::sync`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    Nothing,
+    /// A hotkey whose key is down has to wait: call again soon.
+    KeyDown,
+    /// Something else has a hotkey: call again now and then.
+    Taken,
+}
+
+/// The hotkeys taken from the OS now.
+#[derive(Debug)]
+pub struct Held<const N: usize> {
+    now: [Option<Hotkey>; N],
+    taken: [bool; N],
+}
+
+impl<const N: usize> Default for Held<N> {
+    fn default() -> Self {
+        Self { now: [None; N], taken: [false; N] }
+    }
+}
+
+impl<const N: usize> Held<N> {
+    /// Changes what is held to `wanted`. A hotkey whose key is down has to
+    /// wait, or holding the key just set would already run it.
+    pub fn sync(&mut self, wanted: [Option<Hotkey>; N], os: &mut impl Registrar) -> Left {
+        // All let go first: two functions may have swapped theirs.
+        for (id, held) in self.now.iter_mut().enumerate() {
+            if held.is_some() && *held != wanted[id] {
+                os.unregister(id);
+                *held = None;
+            }
+        }
+        let mut waits = false;
+        self.taken = [false; N];
+        for (id, held) in self.now.iter_mut().enumerate() {
+            let Some(hotkey) = wanted[id].filter(|_| held.is_none()) else {
+                continue;
+            };
+            if os.is_down(hotkey.vk) {
+                waits = true;
+            } else if os.register(id, hotkey) {
+                *held = Some(hotkey);
+            } else {
+                self.taken[id] = true;
+            }
+        }
+        if waits {
+            Left::KeyDown
+        } else if self.taken.contains(&true) {
+            Left::Taken
+        } else {
+            Left::Nothing
+        }
+    }
+
+    /// Which of the wanted hotkeys something else has.
+    pub fn taken(&self) -> [bool; N] {
+        self.taken
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The OS: what is registered, held by another program and down.
+    #[derive(Default)]
+    struct Fake {
+        ours: Vec<(usize, Hotkey)>,
+        others: Vec<Hotkey>,
+        down: Vec<u16>,
+        calls: u32,
+    }
+
+    impl Registrar for Fake {
+        fn is_down(&self, vk: u16) -> bool {
+            self.down.contains(&vk)
+        }
+        fn register(&mut self, id: usize, hotkey: Hotkey) -> bool {
+            self.calls += 1;
+            let free = !self.others.contains(&hotkey) && self.ours.iter().all(|(_, h)| *h != hotkey);
+            if free {
+                self.ours.push((id, hotkey));
+            }
+            free
+        }
+        fn unregister(&mut self, id: usize) {
+            self.calls += 1;
+            self.ours.retain(|(i, _)| *i != id);
+        }
+    }
+
+    #[test]
+    fn only_changed_hotkeys_are_touched() {
+        let [a, b, c] = ["F1", "F2", "F3"].map(Hotkey::parse);
+        let (mut os, mut held) = (Fake::default(), Held::<3>::default());
+        assert_eq!(held.sync([a, b, None], &mut os), Left::Nothing);
+        assert_eq!(os.ours, [(0, a.unwrap()), (1, b.unwrap())]);
+        held.sync([a, b, None], &mut os);
+        assert_eq!(os.calls, 2);
+        held.sync([a, c, None], &mut os);
+        assert_eq!((os.calls, &os.ours[..]), (4, &[(0, a.unwrap()), (1, c.unwrap())][..]));
+        // Swapped.
+        held.sync([c, a, None], &mut os);
+        assert_eq!(os.ours, [(0, c.unwrap()), (1, a.unwrap())]);
+        held.sync([None; 3], &mut os);
+        assert_eq!(os.ours, []);
+    }
+
+    #[test]
+    fn a_hotkey_of_another_program_is_tried_again() {
+        let a = Hotkey::parse("Ctrl+K");
+        let (mut os, mut held) = (Fake::default(), Held::<1>::default());
+        os.others.push(a.unwrap());
+        assert_eq!(held.sync([a], &mut os), Left::Taken);
+        assert_eq!((held.now, held.taken()), ([None], [true]));
+        os.others.clear();
+        assert_eq!(held.sync([a], &mut os), Left::Nothing);
+        assert_eq!((held.now, held.taken()), ([a], [false]));
+        // One no longer wanted is not missed.
+        os.others.push(Hotkey::parse("F9").unwrap());
+        assert_eq!(held.sync([Hotkey::parse("F9")], &mut os), Left::Taken);
+        assert_eq!(held.sync([None], &mut os), Left::Nothing);
+        assert_eq!(held.taken(), [false]);
+    }
+
+    #[test]
+    fn a_key_still_down_waits() {
+        let [a, b] = ["Ctrl+Alt+Up", "F2"].map(Hotkey::parse);
+        let (mut os, mut held) = (Fake::default(), Held::<2>::default());
+        os.down.push(a.unwrap().vk);
+        assert_eq!(held.sync([a, b], &mut os), Left::KeyDown);
+        assert_eq!(os.ours, [(1, b.unwrap())]);
+        os.down.clear();
+        assert_eq!(held.sync([a, b], &mut os), Left::Nothing);
+        assert_eq!(held.now, [a, b]);
+        // One already held stays while its key is down.
+        os.down.push(a.unwrap().vk);
+        assert_eq!(held.sync([a, b], &mut os), Left::Nothing);
+        assert_eq!(held.now, [a, b]);
+    }
 
     fn printed(text: &str) -> Option<String> {
         Hotkey::parse(text).map(|h| h.to_string())

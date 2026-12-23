@@ -7,7 +7,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
-    GetCursorPos, GetSystemMetrics, HICON, HMENU, LR_DEFAULTCOLOR, MF_CHECKED, MF_POPUP,
+    GetCursorPos, GetSystemMetrics, HICON, HMENU, LR_DEFAULTCOLOR, MF_CHECKED, MF_GRAYED, MF_POPUP,
     MF_SEPARATOR, MF_STRING, MENU_ITEM_FLAGS, PostMessageW, SM_CXSMICON, SetForegroundWindow,
     SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
 };
@@ -17,12 +17,15 @@ use super::settings;
 use super::text;
 use crate::config;
 use crate::icon;
+use crate::outputs::Outputs;
 
 /// What a menu choice asks for.
 pub enum Choice {
     OpenPage,
     OpenSettings,
     Step(u32),
+    /// The output device at this place in the list.
+    Output(usize),
     ToggleOsd,
     ToggleKeepMute,
     ToggleStart,
@@ -39,6 +42,8 @@ const ID_OSD: u32 = 200;
 const ID_START: u32 = 201;
 const ID_KEEP_MUTE: u32 = 202;
 const ID_EXIT: u32 = 299;
+/// The first output device, up to the end of the ids.
+const ID_OUTPUT: u32 = 300;
 
 pub struct Tray {
     hwnd: HWND,
@@ -105,7 +110,7 @@ impl Tray {
 
 /// Shows the menu at the cursor and waits for a choice. Runs a modal loop
 /// that dispatches messages, so callers must hold no borrow of the app.
-pub fn menu(hwnd: HWND, now: config::Settings, starts: bool) -> Option<Choice> {
+pub fn menu(hwnd: HWND, now: config::Settings, starts: bool, outputs: &Outputs) -> Option<Choice> {
     let t = text();
     let check = |on: bool| if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
     unsafe {
@@ -124,6 +129,23 @@ pub fn menu(hwnd: HWND, now: config::Settings, starts: bool) -> Option<Choice> {
             );
         }
         let _ = AppendMenuW(menu, MF_POPUP, steps.0 as usize, &HSTRING::from(t.step));
+        let devices = CreatePopupMenu().ok()?;
+        for (i, device) in outputs.list.iter().enumerate() {
+            let current = outputs.current.as_ref() == Some(&device.id);
+            let _ = AppendMenuW(
+                devices,
+                MF_STRING | check(current),
+                ID_OUTPUT as usize + i,
+                &HSTRING::from(device.name.replace('&', "&&")),
+            );
+        }
+        let any = if outputs.list.is_empty() { MF_GRAYED } else { MENU_ITEM_FLAGS(0) };
+        let _ = AppendMenuW(
+            menu,
+            MF_POPUP | any,
+            devices.0 as usize,
+            &HSTRING::from(t.output_device),
+        );
         let _ = AppendMenuW(
             menu,
             MF_STRING | check(now.osd_style != config::OsdStyle::Off),
@@ -148,6 +170,7 @@ pub fn menu(hwnd: HWND, now: config::Settings, starts: bool) -> Option<Choice> {
             ID_KEEP_MUTE => Some(Choice::ToggleKeepMute),
             ID_START => Some(Choice::ToggleStart),
             ID_EXIT => Some(Choice::Exit),
+            id if id >= ID_OUTPUT => Some(Choice::Output((id - ID_OUTPUT) as usize)),
             id if id > ID_STEP && config::STEPS.contains(&(id - ID_STEP)) => {
                 Some(Choice::Step(id - ID_STEP))
             }

@@ -29,13 +29,30 @@ pub struct Form {
     /// The function whose hotkey field waits for a key.
     pub waiting: Option<Slot>,
     pub refused: Option<Refused>,
+    /// The hotkeys another program has, by place in [`Slot::ALL`].
+    pub missing: [bool; Slot::ALL.len()],
     /// The defaults were asked for: all of them are to be stored.
     pub restored: bool,
 }
 
 impl Form {
     pub fn new(text: &'static Text, settings: Settings, start: bool) -> Self {
-        Self { text, settings, start, waiting: None, refused: None, restored: false }
+        Self { text, settings, start, waiting: None, refused: None, missing: Default::default(), restored: false }
+    }
+
+    #[cfg(test)]
+    pub fn text(&self) -> &'static Text {
+        self.text
+    }
+
+    /// Why a hotkey does not work, the one just refused first.
+    pub fn warning(&self) -> Option<String> {
+        let t = self.text;
+        match self.refused {
+            Some(Refused::UsedBy(slot, hotkey)) => Some(format!("{}: {hotkey}", slot.name(t))),
+            Some(Refused::Taken) => Some(t.hotkey_taken.to_string()),
+            None => self.missing.contains(&true).then(|| t.hotkey_taken.to_string()),
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -70,16 +87,12 @@ impl Form {
 
         ui.add_space(SECTION_GAP);
         section(ui, t.hotkeys);
-        for slot in Slot::ALL {
-            row(ui, slot.name(t), |ui| self.hotkey(ui, slot));
+        for (slot, missing) in Slot::ALL.into_iter().zip(self.missing) {
+            row(ui, slot.name(t), |ui| self.hotkey(ui, slot, missing));
         }
         // Always there, so the window keeps its height.
-        let refused = match self.refused {
-            Some(Refused::UsedBy(slot, hotkey)) => format!("{}: {hotkey}", slot.name(t)),
-            Some(Refused::Taken) => t.hotkey_taken.to_string(),
-            None => " ".to_string(),
-        };
-        ui.colored_label(ui.visuals().error_fg_color, refused);
+        let warning = self.warning().unwrap_or_else(|| " ".to_string());
+        ui.colored_label(ui.visuals().error_fg_color, warning);
 
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             let changed = self.settings != Settings::default();
@@ -92,14 +105,17 @@ impl Form {
         });
     }
 
-    fn hotkey(&mut self, ui: &mut Ui, slot: Slot) {
+    fn hotkey(&mut self, ui: &mut Ui, slot: Slot, missing: bool) {
         let hotkey = *slot.hotkey(&mut self.settings);
         let waits = self.waiting == Some(slot);
-        let label = if waits {
+        let mut label = RichText::new(if waits {
             self.text.press_key.to_string()
         } else {
             hotkey.map(|h| h.to_string()).unwrap_or_default()
-        };
+        });
+        if missing && !waits {
+            label = label.color(ui.visuals().error_fg_color);
+        }
         let height = ui.spacing().interact_size.y;
         let field = Button::new(label).selected(waits).truncate();
         let field = ui.add_sized([FIELD_WIDTH, height], field);

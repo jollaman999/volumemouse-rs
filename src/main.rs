@@ -8,6 +8,7 @@ mod config;
 mod hotkey;
 mod icon;
 mod osd_layout;
+mod outputs;
 mod text;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]

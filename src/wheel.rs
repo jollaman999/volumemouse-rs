@@ -45,6 +45,12 @@ pub fn percent(level: f32) -> u32 {
     (level.clamp(0.0, 1.0) * 100.0).round() as u32
 }
 
+/// `to` kept to the highest percent this program raises the volume to. A
+/// volume already above `max` is not raised further, and can be lowered.
+pub fn capped(now: u32, to: u32, max: u32) -> u32 {
+    if to > now { to.min(max).max(now) } else { to }
+}
+
 /// The mute, and whether reaching 0 put it on rather than the user.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Mute {
@@ -65,6 +71,27 @@ pub fn next_mute(mute: Mute, from: u32, to: u32, up: bool, keep: bool) -> Mute {
         Mute { on: true, by_zero: by_zero || !mute.on }
     } else {
         Mute { on: mute.on, by_zero }
+    }
+}
+
+/// The output devices whose mute came from the volume reaching 0, by id.
+#[derive(Default, Debug)]
+pub struct ZeroMutes<I>(Vec<I>);
+
+impl<I: Clone + PartialEq> ZeroMutes<I> {
+    pub fn has(&self, id: &I) -> bool {
+        self.0.contains(id)
+    }
+
+    pub fn ids(&self) -> &[I] {
+        &self.0
+    }
+
+    pub fn set(&mut self, id: &I, by_zero: bool) {
+        self.0.retain(|i| i != id);
+        if by_zero {
+            self.0.push(id.clone());
+        }
     }
 }
 
@@ -155,6 +182,38 @@ mod tests {
         assert_eq!(next_mute(user, 100, 100, true, false), off);
         // Raised elsewhere while muted: from then on the user's mute.
         assert_eq!(next_mute(zero, 30, 32, true, true), user);
+    }
+
+    #[test]
+    fn maximum() {
+        assert_eq!(capped(48, 53, 50), 50);
+        assert_eq!(capped(50, 52, 50), 50);
+        assert_eq!(capped(40, 45, 50), 45);
+        assert_eq!(capped(40, 35, 50), 35);
+        // Set higher elsewhere: kept until it is lowered.
+        assert_eq!(capped(80, 82, 50), 80);
+        assert_eq!(capped(80, 100, 50), 80);
+        assert_eq!(capped(80, 75, 50), 75);
+        assert_eq!(capped(98, 103, 100), 100);
+    }
+
+    #[test]
+    fn mute_at_zero_is_kept_by_device() {
+        let mut zero = ZeroMutes::default();
+        let mut turn = |id: char, on: bool, from: u32, to: u32| {
+            let next = next_mute(Mute { on, by_zero: zero.has(&id) }, from, to, to > from, true);
+            zero.set(&id, next.by_zero);
+            next.on
+        };
+        assert!(turn('a', false, 2, 0));
+        // Muted by the user, at 0 as well.
+        assert!(turn('b', true, 0, 2));
+        assert!(!turn('a', true, 0, 2));
+        assert!(turn('b', true, 2, 4));
+        // And no longer by zero once it went up.
+        assert!(turn('a', true, 0, 2));
+        assert!(turn('c', false, 2, 0));
+        assert_eq!(zero.ids(), ['c']);
     }
 
     #[test]

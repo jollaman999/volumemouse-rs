@@ -7,6 +7,8 @@
 //! not swallowed: the taskbar also gets it.
 
 mod audio;
+mod devices;
+mod hotkeys;
 mod osd;
 mod settings;
 mod taskbar;
@@ -25,15 +27,17 @@ use windows::Win32::UI::Input::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageTime, GetMessageW,
     MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage, RI_MOUSE_WHEEL, RegisterClassW,
-    RegisterWindowMessageW, TranslateMessage, WM_APP, WM_DESTROY, WM_INPUT, WM_LBUTTONUP,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    RegisterWindowMessageW, TranslateMessage, WM_APP, WM_DESTROY, WM_HOTKEY, WM_INPUT, WM_LBUTTONUP,
+    WM_MBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
 use crate::config::{OsdStyle, Settings};
+use crate::outputs::{Output, Roles};
 use crate::text::{self, Text};
+use crate::ui::keys::Slot;
 use crate::wheel::{self, Accum};
 
 /// The text in the Windows display language.
@@ -46,6 +50,12 @@ const WM_TRAY: u32 = WM_APP + 1;
 /// The settings window stored new settings. Answered once they are in use,
 /// or at once when the app is in use further up the stack.
 const WM_SETTINGS: u32 = WM_APP + 3;
+/// A field of the settings window waits for a hotkey (wParam 1) or no
+/// longer does (0).
+const WM_LEND: u32 = WM_APP + 5;
+/// Asks for the hotkeys another program has, as [`hotkeys::Hotkeys::taken`]
+/// gives them.
+const WM_MISSING: u32 = WM_APP + 6;
 
 const CLASS: PCWSTR = w!("volumemouse-rs");
 
@@ -60,6 +70,8 @@ struct App {
     settings: Settings,
     tray: tray::Tray,
     osd: osd::Osd,
+    hotkeys: hotkeys::Hotkeys,
+    roles: Roles,
     taskbar_created: u32,
 }
 
@@ -154,16 +166,19 @@ fn start() -> Result<()> {
         RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32)?;
 
         let settings = settings::load();
-        let app = App {
+        let mut app = App {
             hwnd,
             accum: Accum::default(),
             audio: audio::Audio::new(hwnd).ok(),
             settings,
             tray: tray::Tray::new(hwnd, WM_TRAY),
             osd: osd::Osd::new(instance)?,
+            hotkeys: hotkeys::Hotkeys::new(hwnd),
+            roles: Roles::default(),
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
         app.tray.add();
+        app.hotkeys.follow(&app.settings);
         APP.with(|a| *a.borrow_mut() = Some(app));
     }
     Ok(())
@@ -182,20 +197,49 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let event = (lp.0 & 0xffff) as u32;
             if event == WM_RBUTTONUP || event == WM_LBUTTONUP {
                 show_menu(hwnd);
+            } else if event == WM_MBUTTONUP {
+                with_app(|app| app.run(Slot::Mute));
             }
             LRESULT(0)
         }
         audio::WM_VOLUME => {
             let level = audio::Level {
                 percent: wheel::percent(f32::from_bits(wp.0 as u32)),
-                muted: lp.0 != 0,
+                muted: lp.0 & 1 != 0,
             };
-            with_app(|app| app.audio.as_ref().map(|a| a.heard(level, message_time())));
+            let aside = lp.0 & 2 != 0;
+            with_app(|app| {
+                app.audio.as_ref().map(|a| {
+                    if aside { a.heard_aside() } else { a.heard(level, message_time()) }
+                })
+            });
             LRESULT(0)
         }
         WM_SETTINGS => {
             STALE.set(true);
             with_app(|_| ());
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            if let Some(&slot) = Slot::ALL.get(wp.0) {
+                with_app(|app| app.run(slot));
+            }
+            LRESULT(0)
+        }
+        WM_LEND => {
+            with_app(|app| app.hotkeys.lend(wp.0 != 0, &app.settings));
+            LRESULT(0)
+        }
+        WM_MISSING => {
+            let taken = with_app(|app| app.hotkeys.taken());
+            LRESULT(taken.unwrap_or(0) as isize)
+        }
+        WM_TIMER if wp.0 == hotkeys::LENT_TIMER => {
+            with_app(|app| app.hotkeys.lend(false, &app.settings));
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == hotkeys::KEY_TIMER => {
+            with_app(|app| app.hotkeys.follow(&app.settings));
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
@@ -250,7 +294,62 @@ unsafe fn wheel_delta(lp: LPARAM) -> Option<i32> {
 impl App {
     fn reload(&mut self) {
         self.settings = settings::load();
+        self.follow();
+    }
+
+    /// Has everything take on changed settings.
+    fn follow(&mut self) {
         self.osd.follow(&self.settings);
+        self.hotkeys.follow(&self.settings);
+    }
+
+    /// Does what a hotkey asks for.
+    fn run(&mut self, slot: Slot) {
+        let (settings, time) = (self.settings, message_time());
+        let level = match slot {
+            Slot::Up => self.change(|audio| audio.step(1, &settings, false, time)),
+            Slot::Down => self.change(|audio| audio.step(-1, &settings, false, time)),
+            Slot::Mute => self.change(|audio| audio.toggle_mute()),
+            Slot::MicMute => {
+                if let Ok(level) = devices::toggle_mic_mute() {
+                    let t = text();
+                    self.message(&if level.muted {
+                        format!("{}: {}", t.microphone, t.hot_mute)
+                    } else {
+                        format!("{}: {}%", t.microphone, level.percent)
+                    });
+                }
+                return;
+            }
+            Slot::Output => {
+                let outputs = devices::outputs();
+                if let Some(next) = outputs.as_ref().ok().and_then(|o| o.next()) {
+                    self.switch(next);
+                }
+                return;
+            }
+        };
+        let Some(level) = level else {
+            return;
+        };
+        if settings.osd_style == OsdStyle::Off {
+            self.osd.update(level.percent, level.muted);
+        } else {
+            let (bar, cursor) = taskbar::main();
+            self.osd.show(&settings, bar, cursor, level.percent, level.muted);
+        }
+    }
+
+    /// Makes `output` the default one and shows its name if that worked.
+    fn switch(&mut self, output: &Output) {
+        if devices::set_default(&output.id, &mut self.roles) {
+            self.message(&output.name);
+        }
+    }
+
+    fn message(&self, text: &str) {
+        let (bar, cursor) = taskbar::main();
+        self.osd.message(&self.settings, bar, cursor, text);
     }
 
     fn wheel(&mut self, delta: i32) {
@@ -264,9 +363,9 @@ impl App {
         if notches == 0 && place.is_none() {
             return;
         }
-        let Settings { step, keep_mute, .. } = self.settings;
+        let settings = self.settings;
         let (taskbar, time) = (place.is_some(), message_time());
-        let level = self.change(|audio| audio.step(notches, step, keep_mute, taskbar, time));
+        let level = self.change(|audio| audio.step(notches, &settings, taskbar, time));
         let Some(level) = level.filter(|_| notches != 0) else {
             return;
         };
@@ -290,9 +389,9 @@ impl App {
 /// A click or drag on the OSD, called from its window procedure.
 fn osd_action(action: osd::Action) {
     with_app(|app| {
-        let keep_mute = app.settings.keep_mute;
+        let settings = app.settings;
         let level = app.change(|audio| match action {
-            osd::Action::Set(percent) => audio.set(percent, keep_mute),
+            osd::Action::Set(percent) => audio.set(percent, &settings),
             osd::Action::ToggleMute => audio.toggle_mute(),
         });
         if let Some(level) = level {
@@ -306,13 +405,19 @@ fn show_menu(hwnd: HWND) {
         return;
     };
     // No borrow held here: the menu's modal loop dispatches WM_INPUT.
-    let Some(choice) = tray::menu(hwnd, now, settings::starts_at_sign_in()) else {
+    let outputs = devices::outputs().unwrap_or_default();
+    let Some(choice) = tray::menu(hwnd, now, settings::starts_at_sign_in(), &outputs) else {
         return;
     };
     match choice {
         tray::Choice::OpenPage => tray::open_page(),
         tray::Choice::OpenSettings => settings::start_window(),
         tray::Choice::Step(step) => update(|app| app.settings.step = step),
+        tray::Choice::Output(i) => {
+            if let Some(output) = outputs.list.get(i) {
+                with_app(|app| app.switch(output));
+            }
+        }
         tray::Choice::ToggleOsd => update(|app| app.settings.toggle_osd()),
         tray::Choice::ToggleKeepMute => update(|app| app.settings.keep_mute = !app.settings.keep_mute),
         tray::Choice::ToggleStart => settings::set_start_at_sign_in(!settings::starts_at_sign_in()),
@@ -328,6 +433,6 @@ fn update(change: impl FnOnce(&mut App)) {
         app.settings = settings::load();
         change(app);
         settings::save(&app.settings);
-        app.osd.follow(&app.settings);
+        app.follow();
     });
 }

@@ -20,6 +20,8 @@ const RADIUS: i32 = 8;
 const FONT: i32 = 15;
 /// Room between the window and the taskbar or the edge of the work area.
 const MARGIN: i32 = 8;
+/// Room between the window and the cursor, or a tray icon under it.
+const CLEAR: i32 = 24;
 
 /// Left, top, right and bottom; the last two are just outside.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -214,7 +216,9 @@ impl Spot {
         scale.min(most(area.width(), w)).min(most(area.height(), h))
     }
 
-    /// The top left of the window.
+    /// The top left of the window. Not under the cursor, where it would be
+    /// in the way and stay up, unless it leaves no room beside the cursor
+    /// in both directions.
     pub fn place(&self, place: OsdPlace, layout: &Layout) -> (i32, i32) {
         let (w, h, margin) = (layout.width, layout.height, layout.margin());
         let work = self.work;
@@ -228,10 +232,29 @@ impl Spot {
             OsdPlace::Top => (work, x, work.top + margin),
             OsdPlace::Center => (work, x, work.top + (work.height() - h) / 2),
         };
-        (
-            x.clamp(area.left, (area.right - w).max(area.left)),
-            y.clamp(area.top, (area.bottom - h).max(area.top)),
-        )
+        let x = x.clamp(area.left, (area.right - w).max(area.left));
+        let y = y.clamp(area.top, (area.bottom - h).max(area.top));
+        let (cursor_x, cursor_y) = self.cursor;
+        let off_cursor = |&(x, y): &(i32, i32)| {
+            !(x..x + w).contains(&cursor_x) || !(y..y + h).contains(&cursor_y)
+        };
+        let inside = |&(x, y): &(i32, i32)| {
+            x >= area.left && y >= area.top && x + w <= area.right && y + h <= area.bottom
+        };
+        let clear = CLEAR * layout.scale / 100;
+        let beside = [
+            (x, cursor_y - clear - h),
+            (x, cursor_y + clear),
+            (cursor_x - clear - w, y),
+            (cursor_x + clear, y),
+        ];
+        let at_edges =
+            [(x, area.top), (x, area.bottom - h), (area.left, y), (area.right - w, y)];
+        std::iter::once((x, y))
+            .chain(beside)
+            .chain(at_edges)
+            .find(|at| off_cursor(at) && inside(at))
+            .unwrap_or((x, y))
     }
 
     /// Beside the taskbar, on the side away from the screen edge, centred
@@ -284,6 +307,82 @@ mod tests {
     /// A taskbar at the bottom, 48 high.
     fn bottom(cursor: (i32, i32)) -> Spot {
         spot(Rect::new(0, 752, 1280, 800), Rect::new(0, 0, 1280, 752), cursor)
+    }
+
+    #[test]
+    fn keeps_clear_of_the_cursor() {
+        let l = Layout::new(Shape::Horizontal, 100);
+        // On a tray icon in the flyout above the taskbar.
+        assert_eq!(bottom((1046, 715)).place(OsdPlace::Taskbar, &l), (926, 647));
+        // On the taskbar itself nothing is in the way.
+        assert_eq!(bottom((1046, 776)).place(OsdPlace::Taskbar, &l), (926, 700));
+        assert_eq!(bottom((640, 380)).place(OsdPlace::Center, &l), (520, 312));
+        // No room above.
+        assert_eq!(bottom((640, 20)).place(OsdPlace::Top, &l), (520, 44));
+        assert_eq!(bottom((100, 380)).place(OsdPlace::Center, &l), (520, 354));
+        // The vertical bar has no room above or below, so it goes aside.
+        let l = Layout::new(Shape::Vertical, 200);
+        assert_eq!(bottom((584, 272)).place(OsdPlace::Center, &l), (424, 136));
+        assert_eq!(bottom((100, 700)).place(OsdPlace::Taskbar, &l), (44, 172));
+        assert_eq!(bottom((130, 500)).place(OsdPlace::Taskbar, &l), (178, 256));
+        // Room at the edge of the screen only.
+        let l = Layout::new(Shape::Vertical, 293);
+        let s = spot(Rect::new(0, 752, 400, 800), Rect::new(0, 0, 400, 752), (200, 380));
+        let s = Spot { bar_monitor: Rect::new(0, 0, 400, 800), ..s };
+        assert_eq!(s.place(OsdPlace::Center, &l), (0, 24));
+    }
+
+    #[test]
+    fn never_covers_the_cursor() {
+        let monitors = [
+            (Rect::new(0, 0, 1280, 800), 48),
+            (Rect::new(-1366, -300, 0, 468), 72),
+            (Rect::new(1366, 200, 3286, 1280), 72),
+            (Rect::new(-1080, 100, 0, 2020), 48),
+        ];
+        let along = |from: i32, to: i32| (from..to).step_by(31).chain([to - 1]);
+        for (m, thick) in monitors {
+            for (bar, work) in bars(m, thick) {
+                for shape in SHAPES {
+                    for place in OsdPlace::ALL {
+                        for scale in (75..=600).step_by(25) {
+                            let s = Spot { bar, bar_monitor: m, cursor: (0, 0), work };
+                            let l = Layout::new(shape, s.fit(place, shape, scale));
+                            let (w, h) = (l.width, l.height);
+                            for cx in along(m.left, m.right) {
+                                for cy in along(m.top, m.bottom) {
+                                    let s = Spot { cursor: (cx, cy), ..s };
+                                    let (x, y) = s.place(place, &l);
+                                    let covered =
+                                        (x..x + w).contains(&cx) && (y..y + h).contains(&cy);
+                                    let inside = x >= work.left
+                                        && y >= work.top
+                                        && x + w <= work.right
+                                        && y + h <= work.bottom;
+                                    assert!(!covered && inside, "{s:?} {l:?} {place:?}: {x} {y}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn covers_the_cursor_only_without_room_beside_it() {
+        let l = Layout::new(Shape::Horizontal, 100);
+        // As wide as the area, and higher than what is above or below.
+        let m = Rect::new(0, 0, 256, 100);
+        let place = |cy: i32| {
+            let s = Spot { bar: Rect::new(0, 100, 256, 148), bar_monitor: m, cursor: (128, cy), work: m };
+            s.place(OsdPlace::Center, &l)
+        };
+        assert_eq!(place(43), (8, 56));
+        assert_eq!(place(44), (8, 0));
+        let m = Rect { bottom: 60, ..m };
+        let s = Spot { bar: Rect::new(0, 60, 256, 108), bar_monitor: m, cursor: (128, 30), work: m };
+        assert_eq!(s.place(OsdPlace::Center, &l), (8, 8));
     }
 
     #[test]

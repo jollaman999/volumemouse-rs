@@ -130,7 +130,6 @@ impl Osd {
     }
 
     /// Shows a short text in place of the volume, in every style.
-    #[allow(dead_code)]
     pub fn message(&self, settings: &Settings, taskbar: HWND, cursor: POINT, text: &str) {
         let settings = *settings;
         self.put(Look { settings, taskbar, cursor }, Content::Message(text.to_string()));
@@ -249,7 +248,8 @@ fn under_cursor(hwnd: HWND) -> bool {
 /// The window's layout in `shape` and its top left on the screen.
 fn lay_out(look: &Look, shape: Shape) -> (Layout, (i32, i32)) {
     let Look { settings, taskbar, cursor } = *look;
-    let place = settings.osd_place;
+    // Without Explorer there is no taskbar.
+    let place = if taskbar.is_invalid() { OsdPlace::Bottom } else { settings.osd_place };
     let mut bar = RECT::default();
     let _ = unsafe { GetWindowRect(taskbar, &mut bar) };
     let on_bar = POINT {

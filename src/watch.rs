@@ -27,7 +27,7 @@ pub struct Watch {
 }
 
 /// Whether `a` is at or after `b`, also once the clock has wrapped.
-fn since(a: u32, b: u32) -> Option<u32> {
+pub fn since(a: u32, b: u32) -> Option<u32> {
     let ms = a.wrapping_sub(b);
     (ms <= i32::MAX as u32).then_some(ms)
 }

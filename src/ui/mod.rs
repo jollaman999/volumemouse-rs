@@ -3,7 +3,7 @@
 //! OS is behind [`Host`].
 
 mod form;
-mod keys;
+pub mod keys;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,6 +32,13 @@ pub trait Host {
     fn key_down(&self, vk: u16) -> bool;
     /// Whether another program holds the hotkey.
     fn hotkey_taken(&self, hotkey: Hotkey) -> bool;
+    /// The hotkeys the running program could not take as another program
+    /// has them, by place in [`keys::Slot::ALL`].
+    fn hotkeys_missing(&self) -> [bool; 5];
+    /// Has the running program let go of its hotkeys while a field waits
+    /// for a key. Said again every [`READ_EVERY`]: it takes them back by
+    /// itself once that stops.
+    fn lend_hotkeys(&self, on: bool);
 }
 
 /// What draws the window: OpenGL, and Direct3D where that fails.
@@ -155,6 +162,8 @@ struct Window<'a> {
     stored: (Settings, bool),
     read_at: f64,
     keys: Keys,
+    /// When the running program was last told to let go of its hotkeys.
+    lent_at: Option<f64>,
     /// The height opened with, until the window is fitted to the screen.
     height: Option<f32>,
 }
@@ -168,6 +177,7 @@ impl<'a> Window<'a> {
             stored,
             read_at: 0.0,
             keys: Keys::default(),
+            lent_at: None,
             height: Some(height),
         }
     }
@@ -200,6 +210,7 @@ impl<'a> Window<'a> {
         } else if now - self.read_at >= READ_EVERY {
             self.stored = (self.host.load(), self.host.starts_at_sign_in());
             (self.form.settings, self.form.start) = self.stored;
+            self.form.missing = self.host.hotkeys_missing();
             self.read_at = now;
         }
     }
@@ -217,6 +228,18 @@ impl<'a> Window<'a> {
             self.host.set_start_at_sign_in(shown.1);
         }
         self.stored = (self.form.settings, shown.1);
+    }
+
+    /// Has the hotkeys do nothing for as long as a field waits.
+    fn lend(&mut self, now: f64) {
+        if self.form.waiting.is_none() {
+            if self.lent_at.take().is_some() {
+                self.host.lend_hotkeys(false);
+            }
+        } else if self.lent_at.is_none_or(|at| now - at >= READ_EVERY) {
+            self.host.lend_hotkeys(true);
+            self.lent_at = Some(now);
+        }
     }
 
     /// Takes the hotkey pressed for the waiting field, if any.
@@ -283,6 +306,7 @@ impl eframe::App for Window<'_> {
         });
         let (now, pointer_down) = ctx.input(|i| (i.time, i.pointer.any_down()));
         self.sync(now, pointer_down);
+        self.lend(now);
         if self.form.waiting.is_some() {
             ctx.request_repaint();
         } else {
@@ -292,6 +316,8 @@ impl eframe::App for Window<'_> {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.store();
+        self.form.waiting = None;
+        self.lend(0.0);
     }
 }
 
@@ -309,6 +335,8 @@ mod tests {
         saves: Cell<u32>,
         down: RefCell<Vec<u16>>,
         taken: Cell<bool>,
+        lent: RefCell<Vec<bool>>,
+        missing: Cell<[bool; 5]>,
     }
 
     impl Host for Fake {
@@ -336,6 +364,12 @@ mod tests {
         }
         fn hotkey_taken(&self, _: Hotkey) -> bool {
             self.taken.get()
+        }
+        fn hotkeys_missing(&self) -> [bool; 5] {
+            self.missing.get()
+        }
+        fn lend_hotkeys(&self, on: bool) {
+            self.lent.borrow_mut().push(on);
         }
     }
 
@@ -524,6 +558,42 @@ mod tests {
         w.form.waiting = Some(keys::Slot::Up);
         w.listen(false);
         assert_eq!(w.form.waiting, None);
+    }
+
+    #[test]
+    fn hotkeys_are_lent_while_a_field_waits() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        w.lend(1.0);
+        assert!(host.lent.borrow().is_empty());
+        w.form.waiting = Some(keys::Slot::Up);
+        w.lend(1.0);
+        w.lend(1.0 + READ_EVERY / 2.0);
+        assert_eq!(*host.lent.borrow(), [true]);
+        w.lend(1.0 + READ_EVERY);
+        assert_eq!(*host.lent.borrow(), [true, true]);
+        w.form.waiting = None;
+        w.lend(1.6);
+        w.lend(1.7);
+        assert_eq!(*host.lent.borrow(), [true, true, false]);
+    }
+
+    #[test]
+    fn a_hotkey_of_another_program_is_shown() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        assert_eq!(w.form.warning(), None);
+        host.missing.set([false, true, false, false, false]);
+        w.sync(READ_EVERY, false);
+        assert_eq!(w.form.warning().as_deref(), Some(w.form.text().hotkey_taken));
+        // What was just refused comes first.
+        let used = Hotkey::parse("F9").unwrap();
+        w.form.refused = Some(keys::Refused::UsedBy(keys::Slot::Up, used));
+        assert_ne!(w.form.warning().as_deref(), Some(w.form.text().hotkey_taken));
+        w.form.refused = None;
+        host.missing.set([false; 5]);
+        w.sync(READ_EVERY * 2.0, false);
+        assert_eq!(w.form.warning(), None);
     }
 
     #[test]

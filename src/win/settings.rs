@@ -15,16 +15,14 @@ use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-    UnregisterHotKey,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, UnregisterHotKey};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, IsIconic, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow,
     ShowWindow,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+use super::hotkeys;
 use crate::config::{Settings, Value};
 use crate::hotkey::Hotkey;
 use crate::text::Text;
@@ -180,6 +178,26 @@ const LANG_CHINESE: u16 = 0x04;
 const LANG_JAPANESE: u16 = 0x11;
 const LANG_KOREAN: u16 = 0x12;
 
+/// Sends a message to the running program and waits for its answer, 0
+/// without one.
+fn tell(message: u32, wp: usize) -> usize {
+    let mut answer = 0;
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(super::CLASS, PCWSTR::null()) {
+            SendMessageTimeoutW(
+                hwnd,
+                message,
+                WPARAM(wp),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                ANSWER_MS,
+                Some(&mut answer),
+            );
+        }
+    }
+    answer
+}
+
 struct Windows;
 
 impl Host for Windows {
@@ -205,19 +223,7 @@ impl Host for Windows {
 
     fn save(&self, settings: &Settings) {
         save(settings);
-        unsafe {
-            if let Ok(hwnd) = FindWindowW(super::CLASS, PCWSTR::null()) {
-                SendMessageTimeoutW(
-                    hwnd,
-                    super::WM_SETTINGS,
-                    WPARAM(0),
-                    LPARAM(0),
-                    SMTO_ABORTIFHUNG,
-                    ANSWER_MS,
-                    None,
-                );
-            }
-        }
+        tell(super::WM_SETTINGS, 0);
     }
 
     fn starts_at_sign_in(&self) -> bool {
@@ -234,21 +240,22 @@ impl Host for Windows {
 
     /// Registers the hotkey for a moment to find out.
     fn hotkey_taken(&self, hotkey: Hotkey) -> bool {
-        let modifiers = [
-            (hotkey.ctrl, MOD_CONTROL),
-            (hotkey.alt, MOD_ALT),
-            (hotkey.shift, MOD_SHIFT),
-            (hotkey.win, MOD_WIN),
-        ];
-        let modifiers = modifiers.into_iter().filter(|(on, _)| *on);
-        let modifiers = modifiers.fold(MOD_NOREPEAT, |all, (_, one)| all | one);
         unsafe {
-            let taken = RegisterHotKey(None, 1, modifiers, u32::from(hotkey.vk)).is_err();
+            let taken = hotkeys::register(None, 1, hotkey, false).is_err();
             if !taken {
                 let _ = UnregisterHotKey(None, 1);
             }
             taken
         }
+    }
+
+    fn hotkeys_missing(&self) -> [bool; 5] {
+        let bits = tell(super::WM_MISSING, 0);
+        std::array::from_fn(|id| bits >> id & 1 != 0)
+    }
+
+    fn lend_hotkeys(&self, on: bool) {
+        tell(super::WM_LEND, usize::from(on));
     }
 }
 

@@ -38,9 +38,7 @@ pub struct Text {
     pub press_key: &'static str,
     pub clear: &'static str,
     pub hotkey_taken: &'static str,
-    #[allow(dead_code)]
     pub output_device: &'static str,
-    #[allow(dead_code)]
     pub microphone: &'static str,
     pub defaults: &'static str,
 }
