@@ -1,6 +1,6 @@
-# Builds in a container that has Rust and the mingw toolchain, the sources
-# mounted read-only. Output: dist/volumemouse-rs.exe
-IMAGE ?= floe-release:b70689a06cb5
+# Builds in a container that has Rust and the mingw toolchain (see Dockerfile),
+# the sources mounted read-only. Output: dist/volumemouse-rs.exe
+IMAGE ?= volumemouse-build
 OUT := target/docker
 DIST := dist
 
@@ -19,6 +19,10 @@ windows:
 test:
 	mkdir -p $(OUT)
 	$(IN_DOCKER) cargo test
+
+.PHONY: image
+image:
+	docker build -t $(IMAGE) - < Dockerfile
 
 # Updates Cargo.lock, the one target that writes to the sources.
 lock:
