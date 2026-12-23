@@ -34,7 +34,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RI_MOUSE_WHEEL, RegisterClassW, RegisterWindowMessageW, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
     SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetTimer, TranslateMessage,
     WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_INPUT, WM_LBUTTONUP, WM_MBUTTONUP,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -42,10 +43,9 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 use crate::config::{OsdStyle, Settings};
 use crate::outputs::{Output, Roles};
 use crate::text::{self, Text};
-use crate::turn::{Turn, Turns, WAIT_MS};
+use crate::turn::{Turn, Turns, Went};
 use crate::ui::keys::Slot;
 use crate::wheel::Accum;
-use speaker::Went;
 
 /// The text in the language chosen, or else that of Windows.
 pub fn text(settings: &Settings) -> &'static Text {
@@ -66,6 +66,8 @@ const WM_MISSING: u32 = WM_APP + 6;
 
 /// For [`App::turns_due`].
 const TURN_TIMER: usize = 5;
+/// How often to look for turns whose wait is over while there are any.
+const TURN_EVERY_MS: u32 = 50;
 
 const CLASS: PCWSTR = w!("volumemouse-rs");
 
@@ -273,6 +275,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             });
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
+        WM_WTSSESSION_CHANGE => {
+            with_app(|app| app.speaker.session_changed(wp.0 as u32));
+            LRESULT(0)
+        }
         WM_DISPLAYCHANGE => {
             with_app(|app| app.speaker.taskbars_changed());
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -464,7 +470,7 @@ impl App {
     fn seen(&mut self) {
         for turn in speaker::seen() {
             let counts = match turn.went {
-                Went::Kept => true,
+                Went::Kept | Went::Beside => true,
                 Went::ToIcon => false,
                 Went::On => self.passed_counts(turn.pt),
             };
@@ -499,7 +505,7 @@ impl App {
         }
         unsafe {
             if waiting {
-                SetTimer(Some(self.hwnd), TURN_TIMER, WAIT_MS, None);
+                SetTimer(Some(self.hwnd), TURN_TIMER, TURN_EVERY_MS, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TURN_TIMER);
             }

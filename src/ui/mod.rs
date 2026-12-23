@@ -58,6 +58,16 @@ pub trait Host {
     fn hotkeys_there(&self) -> [Option<String>; 5] {
         Default::default()
     }
+    /// What no taskbar takes of the monitor that is there, both in pixels.
+    /// None when the OS does not tell.
+    fn room(&self, _monitor: egui::Rect) -> Option<egui::Rect> {
+        None
+    }
+    /// Whether a mouse button is down, also outside the window, such as to
+    /// drag it by its title bar.
+    fn button_down(&self) -> bool {
+        false
+    }
     /// Has the running program let go of its hotkeys while a field waits
     /// for a key. Said again every [`READ_EVERY`]: it takes them back by
     /// itself once that stops.
@@ -73,12 +83,16 @@ const RENDERERS: [eframe::Renderer; 1] = [eframe::Renderer::Glow];
 const WIDTH: f32 = 460.0;
 const MARGIN: egui::Margin = egui::Margin::symmetric(24, 16);
 const TITLE_BAR: f32 = 32.0;
+/// The height left to a taskbar at the bottom where the OS does not tell.
 const TASKBAR: f32 = 48.0;
 /// How often the settings are read again, in seconds: the tray menu may
 /// change them too.
 const READ_EVERY: f64 = 0.5;
 /// How long the window's place may take to follow a new scale, in seconds.
 const SETTLED_AFTER: f64 = 1.0;
+/// How long the window has to stay where it is before it is moved, in
+/// seconds: the user may be dragging it.
+const STILL_AFTER: f64 = 0.3;
 
 const ICON_SIZE: u32 = 64;
 const ICON_RGB: [u8; 3] = [0x00, 0x78, 0xd4];
@@ -298,6 +312,8 @@ struct Window<'a> {
     height: f32,
     /// The screen the window was last fitted to, and when.
     fitted: Option<(Screen, f64)>,
+    /// Where the window is, and since when.
+    place: Option<(egui::Pos2, f64)>,
 }
 
 impl<'a> Window<'a> {
@@ -315,23 +331,24 @@ impl<'a> Window<'a> {
             lent_at: None,
             height,
             fitted: None,
+            place: None,
         }
     }
 
     /// Moves the window, opened in the middle of the screen, to the middle
-    /// of what a taskbar leaves of it. Later, once the screen or its scale
-    /// is another, only as far as it takes to lie within that.
+    /// of what a taskbar leaves of it. Later, once that has another size or
+    /// scale, only as far as it takes to lie within, and not while the user
+    /// drags the window.
     fn fit(&mut self, ctx: &egui::Context, screen: Screen, now: f64) {
-        let since = match self.fitted {
-            Some((last, at)) if last == screen => at,
-            _ => now,
+        let (outer, inner) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
+        let moving = self.moving(outer.map(|o| o.min), now);
+        let Some(first) = self.to_fit(screen, now, moving) else {
+            return;
         };
-        let first = self.fitted.is_none();
-        self.fitted = Some((screen, since));
-        if now - since > SETTLED_AFTER {
+        ctx.request_repaint_after_secs(0.1);
+        if !first && moving {
             return;
         }
-        let (outer, inner) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
         let (size, place) = fitted(self.height, screen.area(), outer, inner, first);
         if first || inner.is_none_or(|i| (i.height() - size.y).abs() > 1.0) {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
@@ -341,7 +358,38 @@ impl<'a> Window<'a> {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(place));
         }
-        ctx.request_repaint_after_secs(0.1);
+    }
+
+    /// Whether the window, now at `place`, moves or may be about to.
+    fn moving(&mut self, place: Option<egui::Pos2>, now: f64) -> bool {
+        if self.place.map(|(p, _)| p) != place {
+            self.place = place.map(|p| (p, now));
+        }
+        self.host.button_down() || self.place.is_some_and(|(_, since)| now - since < STILL_AFTER)
+    }
+
+    /// Whether the window is to be fitted to `screen`, and if so, whether
+    /// for the first time. What it was fitted to stays while it moves.
+    fn to_fit(&mut self, screen: Screen, now: f64, moving: bool) -> Option<bool> {
+        match self.fitted {
+            None => {
+                self.fitted = Some((screen, now));
+                Some(true)
+            }
+            Some((last, _)) if !last.same_size(&screen) => {
+                if !moving {
+                    self.fitted = Some((screen, now));
+                }
+                Some(false)
+            }
+            Some((_, since)) if now - since > SETTLED_AFTER => None,
+            Some(_) => {
+                if moving {
+                    self.fitted = Some((screen, now));
+                }
+                Some(false)
+            }
+        }
     }
 
     /// Takes on the language chosen, and draws the names of all of them
@@ -377,17 +425,28 @@ impl<'a> Window<'a> {
             }
             false
         } else if now - self.read_at >= READ_EVERY {
-            let before = (self.stored, self.form.missing);
+            let form = &self.form;
+            let before = (self.stored, form.missing, form.works, form.there.clone());
             self.stored = (self.host.load(), self.host.starts_at_sign_in());
             (self.form.settings, self.form.start) = self.stored;
             self.form.missing = self.host.hotkeys_missing();
             self.form.works = self.host.hotkeys_work();
             self.form.there = self.host.hotkeys_there();
             self.read_at = now;
-            before != (self.stored, self.form.missing)
+            let form = &self.form;
+            before != (self.stored, form.missing, form.works, form.there.clone())
         } else {
             false
         }
+    }
+
+    /// How long until [`Window::sync`] has something to do, in seconds. A
+    /// change held back waits for the mouse button, which draws by itself.
+    fn next_look(&self, now: f64) -> f64 {
+        if (self.form.settings, self.form.start) != self.stored || self.form.restored {
+            return READ_EVERY;
+        }
+        (READ_EVERY - (now - self.read_at)).clamp(0.01, READ_EVERY)
     }
 
     fn store(&mut self) {
@@ -439,20 +498,28 @@ impl<'a> Window<'a> {
     }
 }
 
-/// A monitor in pixels, and how many of them make a point.
-#[derive(Clone, Copy, PartialEq)]
+/// What a taskbar leaves of a monitor in pixels, and how many of them make
+/// a point.
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Screen {
     pixels: egui::Rect,
     scale: f32,
 }
 
 impl Screen {
-    fn of(ctx: &egui::Context, frame: &eframe::Frame) -> Option<Self> {
+    fn of(host: &dyn Host, ctx: &egui::Context, frame: &eframe::Frame) -> Option<Self> {
         let monitor = frame.winit_window()?.current_monitor()?;
         let (at, size) = (monitor.position(), monitor.size());
         let min = egui::pos2(at.x as f32, at.y as f32);
-        let pixels = egui::Rect::from_min_size(min, vec2(size.width as f32, size.height as f32));
-        Some(Self { pixels, scale: ctx.pixels_per_point() })
+        let monitor = egui::Rect::from_min_size(min, vec2(size.width as f32, size.height as f32));
+        let scale = ctx.pixels_per_point();
+        let above = || monitor.with_max_y(monitor.max.y - TASKBAR * scale);
+        Some(Self { pixels: host.room(monitor).unwrap_or_else(above), scale })
+    }
+
+    /// Whether a window that fits one fits the other, wherever that is.
+    fn same_size(&self, other: &Self) -> bool {
+        self.scale == other.scale && self.pixels.size() == other.pixels.size()
     }
 
     fn area(&self) -> egui::Rect {
@@ -461,17 +528,16 @@ impl Screen {
 }
 
 /// The size inside the window's frame, and where its corner goes, for the
-/// window to show as much of `height` as fits on `screen` above a taskbar.
+/// window to show as much of `height` as fits in `room`.
 fn fitted(
     height: f32,
-    screen: egui::Rect,
+    room: egui::Rect,
     outer: Option<egui::Rect>,
     inner: Option<egui::Rect>,
     center: bool,
 ) -> (egui::Vec2, Option<egui::Pos2>) {
     let edge = outer.zip(inner).map_or(egui::Vec2::ZERO, |(o, i)| o.size() - i.size());
     let edge = edge.max(vec2(0.0, TITLE_BAR));
-    let room = screen.with_max_y(screen.max.y - TASKBAR);
     let size = vec2(WIDTH, height.min(room.height() - edge.y));
     let last = room.max - size - edge;
     let place = if center {
@@ -517,7 +583,7 @@ impl eframe::App for Window<'_> {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if let Some(screen) = Screen::of(&ctx, frame) {
+        if let Some(screen) = Screen::of(self.host, &ctx, frame) {
             self.fit(&ctx, screen, ctx.input(|i| i.time));
         }
         self.listen(ctx.input(|i| i.focused));
@@ -532,8 +598,7 @@ impl eframe::App for Window<'_> {
         if changed || self.form.waiting.is_some() {
             ctx.request_repaint();
         } else {
-            let left = READ_EVERY - (now - self.read_at);
-            ctx.request_repaint_after_secs(left.clamp(0.01, READ_EVERY) as f32);
+            ctx.request_repaint_after_secs(self.next_look(now) as f32);
         }
     }
 
@@ -560,6 +625,7 @@ mod tests {
         taken: Cell<bool>,
         lent: RefCell<Vec<bool>>,
         missing: Cell<[bool; 5]>,
+        held: Cell<bool>,
     }
 
     impl Host for Fake {
@@ -591,6 +657,9 @@ mod tests {
         fn hotkeys_missing(&self) -> [bool; 5] {
             self.missing.get()
         }
+        fn button_down(&self) -> bool {
+            self.held.get()
+        }
         fn lend_hotkeys(&self, on: bool) {
             self.lent.borrow_mut().push(on);
         }
@@ -615,6 +684,21 @@ mod tests {
         w.form.start = true;
         w.sync(1.2, false);
         assert_eq!((host.saves.get(), host.start.get()), (1, true));
+    }
+
+    #[test]
+    fn a_change_held_back_is_not_drawn_all_the_time() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        assert!((w.next_look(0.2) - (READ_EVERY - 0.2)).abs() < 1e-9);
+        w.form.settings.step = 9;
+        w.sync(5.0, true);
+        assert_eq!(w.next_look(5.0), READ_EVERY);
+        // Stored with the button up, and then read again at once.
+        w.sync(5.1, false);
+        assert_eq!(w.next_look(5.1), 0.01);
+        w.sync(5.11, false);
+        assert_eq!(w.next_look(5.11), READ_EVERY);
     }
 
     #[test]
@@ -983,9 +1067,66 @@ mod tests {
         egui::Rect::from_min_size(egui::pos2(x, y), vec2(w, h))
     }
 
+    fn above_taskbar(screen: egui::Rect) -> egui::Rect {
+        screen.with_max_y(screen.max.y - TASKBAR)
+    }
+
+    #[test]
+    fn a_taskbar_at_the_top_does_not_cover_the_title() {
+        let room = rect(0.0, 48.0, 960.0, 552.0);
+        let (outer, inner) = (rect(300.0, 0.0, 460.0, 634.0), rect(300.0, 32.0, 460.0, 602.0));
+        for center in [true, false] {
+            let (size, place) = fitted(602.0, room, Some(outer), Some(inner), center);
+            assert_eq!((size.y, place.unwrap().y), (520.0, 48.0));
+        }
+    }
+
+    #[test]
+    fn a_window_is_fitted_once_it_is_let_go() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        let screen = |x, h, scale| Screen { pixels: rect(x, 0.0, 1920.0, h), scale };
+        let one = screen(0.0, 1032.0, 1.0);
+        assert_eq!(w.to_fit(one, 0.0, true), Some(true));
+        assert_eq!(w.to_fit(one, SETTLED_AFTER, false), Some(false));
+        assert_eq!(w.to_fit(one, 1.1, false), None);
+        // Dragged to another of that size, then to one of another scale.
+        assert_eq!(w.to_fit(screen(1920.0, 1032.0, 1.0), 5.0, true), None);
+        let two = screen(3840.0, 984.0, 2.0);
+        for now in [6.0, 9.0] {
+            assert_eq!(w.to_fit(two, now, true), Some(false));
+            assert_eq!(w.fitted, Some((one, 0.0)));
+        }
+        assert_eq!(w.to_fit(two, 9.5, false), Some(false));
+        assert_eq!(w.fitted, Some((two, 9.5)));
+        // The time starts anew as long as it is held.
+        assert_eq!(w.to_fit(two, 10.4, true), Some(false));
+        assert_eq!(w.to_fit(two, 11.3, false), Some(false));
+        assert_eq!(w.to_fit(two, 11.5, false), None);
+        // And back before it was let go: nothing to do.
+        assert_eq!(w.to_fit(one, 12.0, true), Some(false));
+        assert_eq!(w.to_fit(two, 12.5, false), None);
+    }
+
+    #[test]
+    fn a_window_moves_until_it_stays() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        let at = |x| Some(egui::pos2(x, 10.0));
+        assert!(w.moving(at(1.0), 1.0));
+        assert!(w.moving(at(2.0), 1.4));
+        assert!(w.moving(at(2.0), 1.6));
+        assert!(!w.moving(at(2.0), 1.8));
+        // Held, but not moved.
+        host.held.set(true);
+        assert!(w.moving(at(2.0), 9.0));
+        host.held.set(false);
+        assert!(!w.moving(None, 9.1));
+    }
+
     #[test]
     fn opens_in_the_middle_of_what_the_taskbar_leaves() {
-        let fit = |screen, outer, inner| fitted(602.0, screen, Some(outer), Some(inner), true);
+        let fit = |screen, outer, inner| fitted(602.0, above_taskbar(screen), Some(outer), Some(inner), true);
         let (size, place) = fit(rect(0.0, 0.0, 1920.0, 1200.0), rect(700.0, 300.0, 476.0, 641.0), rect(708.0, 331.0, 460.0, 602.0));
         assert_eq!((size, place), (vec2(460.0, 602.0), Some(egui::pos2(722.0, 255.5))));
         // At 200%, whatever size it was opened with.
@@ -998,7 +1139,7 @@ mod tests {
     #[test]
     fn a_new_scale_moves_the_window_only_into_the_screen() {
         let fit = |screen, x, y| {
-            fitted(602.0, screen, Some(rect(x, y, 460.0, 634.0)), Some(rect(x, y + 32.0, 460.0, 602.0)), false)
+            fitted(602.0, above_taskbar(screen), Some(rect(x, y, 460.0, 634.0)), Some(rect(x, y + 32.0, 460.0, 602.0)), false)
         };
         let large = rect(0.0, 0.0, 1920.0, 1200.0);
         assert_eq!(fit(large, 100.0, 90.0), (vec2(460.0, 602.0), Some(egui::pos2(100.0, 90.0))));

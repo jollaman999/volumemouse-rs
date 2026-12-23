@@ -4,10 +4,14 @@
 
 use std::path::PathBuf;
 
+use eframe::egui::{Rect, pos2};
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, LPARAM, WPARAM,
+    ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, LPARAM, POINT, WPARAM,
 };
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
@@ -15,7 +19,9 @@ use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, UnregisterHotKey};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, UnregisterHotKey, VK_LBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, IsIconic, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow,
     ShowWindow,
@@ -238,6 +244,21 @@ impl Host for Windows {
 
     fn key_down(&self, vk: u16) -> bool {
         unsafe { GetAsyncKeyState(i32::from(vk)) != 0 }
+    }
+
+    fn room(&self, monitor: Rect) -> Option<Rect> {
+        let center = monitor.center();
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe {
+            let center = POINT { x: center.x as i32, y: center.y as i32 };
+            GetMonitorInfoW(MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST), &mut info).ok().ok()?;
+        }
+        let r = info.rcWork;
+        Some(Rect::from_min_max(pos2(r.left as f32, r.top as f32), pos2(r.right as f32, r.bottom as f32)))
+    }
+
+    fn button_down(&self) -> bool {
+        [VK_LBUTTON, VK_RBUTTON].iter().any(|vk| unsafe { GetAsyncKeyState(vk.0.into()) } < 0)
     }
 
     /// Registers the hotkey for a moment to find out.

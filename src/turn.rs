@@ -4,7 +4,7 @@
 //! where the cursor was when the wheel turned. Pure logic, tested on any
 //! OS.
 
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -96,8 +96,9 @@ impl Unseen {
     }
 }
 
-/// How long to wait for the hook to tell of a turn Raw Input told of.
-pub const WAIT_MS: u32 = 50;
+/// How long to wait for the hook to tell of a turn Raw Input told of. Well
+/// above [`MEASURE_MS`], for which the hook may be busy with it.
+pub const WAIT_MS: u32 = 150;
 
 /// How long after a turn without a time of its own the other word of it may
 /// come, and how long a turn is kept that the hook did not tell of.
@@ -236,9 +237,16 @@ pub fn on_bar(before: Area, icon: Area, after: Area) -> Option<Area> {
         bottom: icon.bottom - after.top,
     };
     let (width, height) = (after.right - after.left, after.bottom - after.top);
-    let within = icon.left >= 0 && icon.top >= 0 && icon.right <= width && icon.bottom <= height;
+    let within = icon.left >= -ROUNDING
+        && icon.top >= -ROUNDING
+        && icon.right <= width + ROUNDING
+        && icon.bottom <= height + ROUNDING;
     (before == after && within).then_some(icon)
 }
+
+/// How far beyond the taskbar's edges an icon may be measured, in pixels:
+/// both are rounded at scales such as 125%.
+const ROUNDING: i32 = 3;
 
 /// The most seconds between two searches for the icon.
 const MOST_LOOK_S: u32 = 64;
@@ -249,24 +257,125 @@ pub fn look_later(last: u32) -> u32 {
     (last * 2).clamp(1, MOST_LOOK_S)
 }
 
-/// Asks for a measurement, and has the answer sent there when it is given.
-pub type Asked = Option<Sender<()>>;
+/// How many times to look for the icon again soon, once it was found or a
+/// taskbar did not answer.
+const FEW_SEARCHES: u32 = 5;
+
+/// How many times to look for the icon again soon, with `left` until now:
+/// after a search that `found` it, or `failed` as a taskbar did not answer.
+/// Only one that was `asked` for starts them anew.
+pub fn searches_left(left: u32, found: bool, failed: bool, asked: bool) -> u32 {
+    let left = if failed && asked { left.max(FEW_SEARCHES) } else { left.saturating_sub(1) };
+    if found { left.min(FEW_SEARCHES) } else { left }
+}
+
+/// Asks for a measurement. The answer sent there is whether it is known
+/// from it where all icons are.
+pub type Asked = Option<Sender<bool>>;
 
 /// Measures for all that asked until then at once, until nobody can ask.
-pub fn answer(asked: &Receiver<Asked>, mut measure: impl FnMut()) {
+pub fn answer(asked: &Receiver<Asked>, mut measure: impl FnMut() -> bool) {
     while let Ok(first) = asked.recv() {
         let all: Vec<Asked> = std::iter::once(first).chain(asked.try_iter()).collect();
-        measure();
+        let known = measure();
         for answer in all.into_iter().flatten() {
-            let _ = answer.send(());
+            let _ = answer.send(known);
         }
     }
 }
 
-/// Whether a measurement begun after this call was done within `wait`.
-pub fn measured(ask: &Sender<Asked>, wait: Duration) -> bool {
-    let (answer, answered) = channel();
-    ask.send(Some(answer)).is_ok() && answered.recv_timeout(wait).is_ok()
+/// The longest the hook waits for the icon to be measured, which takes
+/// about a millisecond unless Explorer is busy.
+const MEASURE_MS: u32 = 50;
+
+/// How long the hook may wait for a measurement for an event `age` ms old,
+/// when Windows waits `patience` ms for the hook. None when it is late.
+pub fn measure_wait(age: u32, patience: u32) -> Option<Duration> {
+    let ms = MEASURE_MS.min(patience / 6).min((patience / 2).saturating_sub(age));
+    (ms > 0).then(|| Duration::from_millis(ms.into()))
+}
+
+/// Has the icon measured for the hook.
+pub struct Measurer {
+    ask: Sender<Asked>,
+    /// Where the answer comes that did not in time.
+    owed: Option<Receiver<bool>>,
+}
+
+impl Measurer {
+    pub fn new(ask: Sender<Asked>) -> Self {
+        Self { ask, owed: None }
+    }
+
+    /// Whether a measurement begun after this call told within `wait` where
+    /// the icon is. Does not wait while an earlier one is not done.
+    pub fn measured(&mut self, wait: Duration) -> bool {
+        if self.owed.as_ref().is_some_and(|o| o.try_recv() == Err(TryRecvError::Empty)) {
+            return false;
+        }
+        self.owed = None;
+        let (answer, answered) = channel();
+        if self.ask.send(Some(answer)).is_err() {
+            return false;
+        }
+        match answered.recv_timeout(wait) {
+            Ok(known) => known,
+            Err(RecvTimeoutError::Timeout) => {
+                self.owed = Some(answered);
+                false
+            }
+            Err(RecvTimeoutError::Disconnected) => false,
+        }
+    }
+}
+
+/// How long a turn the hook saw may lie with the window's thread before
+/// that counts as stuck, in milliseconds.
+const STUCK_MS: u32 = 1000;
+
+/// Whether the thread that counts is stuck, with the first turn it did not
+/// take yet told of at `first`.
+pub fn stuck(first: Option<u32>, now: u32) -> bool {
+    first.is_some_and(|t| now.wrapping_sub(t) > STUCK_MS)
+}
+
+/// Where a turn goes that the hook saw.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Went {
+    /// Nowhere: the hook keeps it from Windows.
+    Kept,
+    /// To Windows, which changes the volume for it.
+    ToIcon,
+    /// To the taskbar next to the icon.
+    Beside,
+    /// To what else is there.
+    On,
+}
+
+/// What the hook knows of a turn.
+#[derive(Clone, Copy, Debug)]
+pub struct Sight {
+    /// On the taskbar, on the icon or next to it.
+    pub near: bool,
+    /// On the icon, by where that was last measured.
+    pub icon: bool,
+    /// Whether that was just now.
+    pub measured: bool,
+    /// Whether Windows no longer waits for the hook, or nobody counts what
+    /// the hook keeps.
+    pub late: bool,
+}
+
+impl Sight {
+    /// Next to the icon it is only kept when the icon may be there by now.
+    pub fn went(self) -> Went {
+        match self {
+            Self { near: false, .. } => Went::On,
+            Self { late: false, icon: true, .. } | Self { late: false, measured: false, .. } => Went::Kept,
+            Self { icon: true, .. } => Went::ToIcon,
+            _ => Went::Beside,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -337,10 +446,11 @@ mod tests {
         // None seen since 95, across the end of the clock too.
         for start in [100, u32::MAX - 20] {
             let mut unseen = Unseen::default();
-            let gone = (0..6).map(|i| unseen.event(start.wrapping_add(12 * i), start - 5)).collect::<Vec<_>>();
+            let step = WAIT_MS / 5;
+            let gone = (0..6).map(|i| unseen.event(start.wrapping_add(step * i), start - 5)).collect::<Vec<_>>();
             assert_eq!(gone, [false, false, false, false, false, true]);
             // From anew after that.
-            assert!(!unseen.event(start.wrapping_add(72), start - 5));
+            assert!(!unseen.event(start.wrapping_add(step * 6), start - 5));
         }
     }
 
@@ -380,9 +490,9 @@ mod tests {
         assert!(turns.raw(turn(100, -120), 100, true));
         assert!(turns.hook(turn(100, 120), 100, true));
         assert!(turns.hook(turn(100, -120), 100, true));
-        assert_eq!(turns.due(149), None);
-        assert_eq!(turns.due(150), Some(turn(100, 120)));
-        assert_eq!(turns.due(150), None);
+        assert_eq!(turns.due(99 + WAIT_MS), None);
+        assert_eq!(turns.due(100 + WAIT_MS), Some(turn(100, 120)));
+        assert_eq!(turns.due(100 + WAIT_MS), None);
     }
 
     #[test]
@@ -392,8 +502,8 @@ mod tests {
         {
             let mut turns = Turns::default();
             assert!(turns.raw(turn(u32::MAX, 120), u32::MAX, true));
-            assert_eq!(turns.due(48), None);
-            assert_eq!(turns.due(49), Some(turn(u32::MAX, 120)));
+            assert_eq!(turns.due(WAIT_MS - 2), None);
+            assert_eq!(turns.due(WAIT_MS - 1), Some(turn(u32::MAX, 120)));
             turns.settle(&turn(u32::MAX, 120), raw);
             assert_eq!(turns.hook(turn(u32::MAX, 120), u32::MAX, hook), now);
         }
@@ -406,8 +516,8 @@ mod tests {
         assert!(turns.raw(turn(108, 120), 108, true));
         turns.cursor_was(7, 8);
         turns.cursor_was(9, 9);
-        assert_eq!(turns.due(200).unwrap().at, Some((7, 8)));
-        assert_eq!(turns.due(200).unwrap().at, Some((1250, 776)));
+        assert_eq!(turns.due(108 + WAIT_MS).unwrap().at, Some((7, 8)));
+        assert_eq!(turns.due(108 + WAIT_MS).unwrap().at, Some((1250, 776)));
     }
 
     #[test]
@@ -517,18 +627,52 @@ mod tests {
     }
 
     #[test]
+    fn an_icon_a_pixel_off_by_rounding_is_taken() {
+        let icon = Area { left: 1238, top: 751, right: 1266, bottom: 801 };
+        assert_eq!(on_bar(BAR, icon, BAR), Some(Area { top: -1, bottom: 49, ..ICON }));
+        let edge = Area { left: 1352, top: 752, right: 1382, bottom: 800 };
+        assert!(on_bar(BAR, edge, BAR).is_some());
+        assert_eq!(on_bar(BAR, Area { top: 748, ..icon }, BAR), None);
+    }
+
+    #[test]
+    fn a_taskbar_that_does_not_answer_is_asked_a_few_times() {
+        let mut left = searches_left(0, false, true, true);
+        let mut again = 0;
+        while left > 0 {
+            left = searches_left(left, false, true, false);
+            again += 1;
+        }
+        assert_eq!(again, FEW_SEARCHES);
+        // As before when it does: none after one asked for, and few once
+        // found on a taskbar that starts.
+        assert_eq!(searches_left(0, true, false, true), 0);
+        assert_eq!(searches_left(20, true, false, true), FEW_SEARCHES);
+        assert_eq!(searches_left(20, false, false, true), 19);
+        assert_eq!(searches_left(20, false, true, true), 20);
+    }
+
+    #[test]
     fn a_measurement_is_begun_after_it_was_asked_for() {
         let (ask, asked) = channel();
         let place = Arc::new(AtomicU32::new(1138));
         let known = Arc::new(AtomicU32::new(0));
         let (from, to) = (place.clone(), known.clone());
-        let thread = std::thread::spawn(move || answer(&asked, || to.store(from.load(SeqCst), SeqCst)));
-        assert!(measured(&ask, Duration::from_secs(10)));
-        assert_eq!(known.load(SeqCst), 1138);
-        place.store(1162, SeqCst);
-        assert!(measured(&ask, Duration::from_secs(10)));
-        assert_eq!(known.load(SeqCst), 1162);
-        drop(ask);
+        let thread = std::thread::spawn(move || {
+            answer(&asked, || {
+                to.store(from.load(SeqCst), SeqCst);
+                from.load(SeqCst) != 0
+            })
+        });
+        let mut measurer = Measurer::new(ask);
+        for at in [1138, 1162] {
+            place.store(at, SeqCst);
+            assert!(measurer.measured(Duration::from_secs(10)));
+            assert_eq!(known.load(SeqCst), at);
+        }
+        place.store(0, SeqCst);
+        assert!(!measurer.measured(Duration::from_secs(10)));
+        drop(measurer);
         thread.join().unwrap();
     }
 
@@ -542,15 +686,62 @@ mod tests {
         ask.send(None).unwrap();
         drop((ask, answer_to));
         let mut times = 0;
-        answer(&asked, || times += 1);
+        answer(&asked, || {
+            times += 1;
+            true
+        });
         assert_eq!((times, answered.iter().count()), (1, 3));
     }
 
     #[test]
-    fn a_slow_measurement_is_not_waited_for() {
+    fn a_slow_measurement_is_waited_for_once() {
         let (ask, asked) = channel();
-        assert!(!measured(&ask, Duration::from_millis(1)));
+        let mut measurer = Measurer::new(ask);
+        assert!(!measurer.measured(Duration::from_millis(1)));
+        // Would not come back for long if it waited.
+        for _ in 0..3 {
+            assert!(!measurer.measured(Duration::from_secs(3600)));
+        }
+        let all: Vec<Asked> = asked.try_iter().collect();
+        assert_eq!(all.len(), 1);
+        // The late answer is not taken for one to the next question.
+        all[0].as_ref().unwrap().send(true).unwrap();
+        assert!(!measurer.measured(Duration::from_millis(1)));
+        assert_eq!(asked.try_iter().count(), 1);
         drop(asked);
-        assert!(!measured(&ask, Duration::from_secs(10)));
+        assert!(!measurer.measured(Duration::from_secs(3600)));
+    }
+
+    #[test]
+    fn the_wait_leaves_windows_patience() {
+        let ms = |age, patience| measure_wait(age, patience).map_or(0, |d| d.as_millis());
+        assert_eq!([0, 100, 130, 149, 150, 400].map(|age| ms(age, 300)), [50, 50, 20, 1, 0, 0]);
+        assert_eq!((ms(0, 1000), ms(0, 60), ms(0, 0)), (50, 10, 0));
+        assert!(WAIT_MS >= 2 * MEASURE_MS);
+    }
+
+    #[test]
+    fn where_a_turn_goes() {
+        let went = |near, icon, measured, late| Sight { near, icon, measured, late }.went();
+        assert_eq!(went(true, true, true, false), Went::Kept);
+        assert_eq!(went(true, false, true, false), Went::Beside);
+        // The icon may have moved there.
+        assert_eq!(went(true, false, false, false), Went::Kept);
+        assert_eq!(went(true, true, false, false), Went::Kept);
+        for measured in [true, false] {
+            assert_eq!(went(true, true, measured, true), Went::ToIcon);
+            assert_eq!(went(true, false, measured, true), Went::Beside);
+            // Under another window.
+            assert_eq!(went(false, true, measured, false), Went::On);
+        }
+    }
+
+    #[test]
+    fn a_window_that_takes_no_turns_is_stuck() {
+        assert!(!stuck(None, 5000));
+        assert!(!stuck(Some(4000), 5000));
+        assert!(stuck(Some(3999), 5000));
+        assert!(!stuck(Some(u32::MAX - 10), 500));
+        assert!(stuck(Some(u32::MAX - 10), 1500));
     }
 }

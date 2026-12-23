@@ -27,6 +27,9 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, STGM_READ,
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+};
 use windows::Win32::System::SystemInformation::{GetTickCount, OSVERSIONINFOW};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{
@@ -39,12 +42,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_FOREGROUND, GetMessageW, GetWindowRect, GetWindowThreadProcessId, HC_ACTION, HHOOK,
     KillTimer, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW, PostMessageW,
     PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_MOUSEWHEEL, WM_TIMER,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_MOUSEWHEEL, WM_TIMER, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{Result, w};
 
 use super::taskbar;
-use crate::turn::{self, Area, Asked, Place, Unseen};
+use crate::turn::{self, Area, Asked, Measurer, Place, Sight, Unseen, Went};
 
 /// Posted when the hook saw the wheel turn: [`seen`] has it.
 pub const WM_WHEEL: u32 = WM_APP + 4;
@@ -68,9 +71,6 @@ const WINDOWS_11: u32 = 22000;
 const ASK_EVERY: Duration = Duration::from_millis(100);
 /// The same away from the icon.
 const ASK_FAR_EVERY: Duration = Duration::from_millis(500);
-/// The longest a notch waits for the icon to be measured, which takes about
-/// a millisecond unless Explorer is busy.
-const MEASURE_WAIT: Duration = Duration::from_millis(50);
 /// How often to measure again at once when the taskbar slid meanwhile.
 const MEASURE_TRIES: u32 = 4;
 
@@ -78,7 +78,6 @@ const MEASURE_TRIES: u32 = 4;
 /// come later.
 const RETRY_EVERY: Duration = Duration::from_millis(500);
 const RETRIES: u32 = 20;
-const RETRIES_ONCE_FOUND: u32 = 5;
 
 /// See [`patience`].
 const PATIENCE_MS: u32 = 300;
@@ -86,8 +85,8 @@ const MAX_PATIENCE_MS: u32 = 1000;
 
 /// How long after a mouse event to look where the cursor is.
 const CHECK_MS: u32 = 15;
-/// How often to do so while the cursor cannot be read, as on the secure
-/// desktop.
+/// How often to do so while the cursor cannot be read though the session is
+/// not locked.
 const LOCKED_MS: u32 = 1000;
 /// How often the hook's thread looks whether the cursor still is near the
 /// icon and the icon where it was. Every mouse event tells it sooner.
@@ -156,17 +155,8 @@ pub struct Seen {
     /// Whether a program made it.
     pub made: bool,
     pub went: Went,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Went {
-    /// Nowhere: the hook kept a turn on or next to the icon from
-    /// Windows.
-    Kept,
-    /// To Windows, which changes the volume for it.
-    ToIcon,
-    /// To what else is there.
-    On,
+    /// When the hook told of it.
+    since: u32,
 }
 
 static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
@@ -185,6 +175,12 @@ fn tell(turn: Seen) -> bool {
         SEEN.lock().unwrap_or_else(PoisonError::into_inner).retain(|t| t.time != turn.time);
     }
     told
+}
+
+/// Whether the window does not take the turns it is told of.
+fn stuck(now: u32) -> bool {
+    let first = SEEN.lock().unwrap_or_else(PoisonError::into_inner).first().map(|t| t.since);
+    turn::stuck(first, now)
 }
 
 /// A point in a message, x in the low half.
@@ -282,6 +278,7 @@ pub struct Speaker {
     asked: Cell<Instant>,
     unseen: Cell<Unseen>,
     cover: RefCell<Option<Cover>>,
+    locked: Cell<bool>,
 }
 
 impl Speaker {
@@ -296,6 +293,7 @@ impl Speaker {
             std::thread::spawn(move || find_loop(asked));
             std::thread::spawn(move || measure_loop(measure, find));
             std::thread::spawn(move || hook_loop(ask));
+            let _ = unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) };
         }
         let now = Instant::now();
         let speaker = Self {
@@ -307,6 +305,7 @@ impl Speaker {
             asked: Cell::new(now),
             unseen: Cell::default(),
             cover: RefCell::new(None),
+            locked: Cell::new(false),
         };
         speaker.taskbars_changed();
         speaker
@@ -316,6 +315,18 @@ impl Speaker {
     pub fn taskbars_changed(&self) {
         LOOK_S.store(1, Ordering::Relaxed);
         let _ = self.finder.send(Ask::Starting);
+    }
+
+    /// Called for WM_WTSSESSION_CHANGE.
+    pub fn session_changed(&self, change: u32) {
+        match change {
+            WTS_SESSION_LOCK => self.locked.set(true),
+            WTS_SESSION_UNLOCK => {
+                self.locked.set(false);
+                look_soon(self.hwnd);
+            }
+            _ => {}
+        }
     }
 
     /// Called for every mouse event: the cursor is at `pt` after it, as far
@@ -354,7 +365,11 @@ impl Speaker {
         }
         let cursor = taskbar::cursor();
         let Some(pt) = cursor else {
-            set_timer(self.hwnd, LOCKED_MS);
+            // Windows tells when the session is unlocked, but not when
+            // another secure desktop goes.
+            if !self.locked.get() {
+                set_timer(self.hwnd, LOCKED_MS);
+            }
             return;
         };
         self.watch(pt, time);
@@ -493,36 +508,53 @@ fn find_loop(asked: Receiver<Ask>) {
         } else {
             asked.recv_timeout(RETRY_EVERY)
         };
-        let first = match first {
-            Ok(ask) => ask,
-            Err(RecvTimeoutError::Timeout) => Ask::Find,
+        let (first, again) = match first {
+            Ok(ask) => (ask, false),
+            Err(RecvTimeoutError::Timeout) => (Ask::Find, true),
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let asks: Vec<Ask> = std::iter::once(first).chain(asked.try_iter()).collect();
         if asks.contains(&Ask::Starting) {
             tries = RETRIES;
         }
-        let mut found = Vec::new();
+        let bars = taskbar::all();
+        let old = known_buttons().clone();
         let mut buttons = Vec::new();
-        for hwnd in taskbar::all() {
-            let button = finder.find(hwnd);
-            let icon = match &button {
-                Ok(Some(button)) => measure(hwnd, button).map(|icon| icon.or(known(hwnd))).unwrap_or(None),
-                Ok(None) => None,
-                Err(_) => known(hwnd),
+        // The taskbars that did not answer.
+        let mut silent = Vec::new();
+        for hwnd in &bars {
+            let raw = hwnd.0 as isize;
+            match finder.find(*hwnd) {
+                Ok(button) => buttons.extend(button.map(|b| Button(raw, b))),
+                Err(_) => {
+                    silent.push(raw);
+                    buttons.extend(old.iter().filter(|b| b.0 == raw).cloned());
+                }
+            }
+        }
+        // Finding takes long, so the icons are measured only after it.
+        let mut found = Vec::new();
+        for hwnd in bars {
+            let raw = hwnd.0 as isize;
+            let icon = match buttons.iter().find(|b| b.0 == raw).map(|b| measure(hwnd, &b.1)) {
+                Some(Ok(icon)) => icon.or(known(hwnd)),
+                Some(Err(_)) => {
+                    silent.push(raw);
+                    None
+                }
+                None if silent.contains(&raw) => known(hwnd),
+                None => None,
             };
             let margin = MARGIN * unsafe { GetDpiForWindow(hwnd) }.max(96) as i32 / 96;
-            found.push(Bar { hwnd: hwnd.0 as isize, icon, margin });
-            buttons.extend(button.ok().flatten().map(|b| Button(hwnd.0 as isize, b)));
+            found.push(Bar { hwnd: raw, icon, margin });
         }
-        let any = !buttons.is_empty();
+        let failed = !silent.is_empty();
+        if failed {
+            LOOK_S.store(1, Ordering::Relaxed);
+        }
+        tries = turn::searches_left(tries, !buttons.is_empty(), failed, !again);
         *known_buttons() = buttons;
         store(found);
-        tries = match tries {
-            0 => 0,
-            _ if any => (tries - 1).min(RETRIES_ONCE_FOUND),
-            _ => tries - 1,
-        };
     }
 }
 
@@ -532,19 +564,29 @@ fn measure_loop(asked: Receiver<Asked>, finder: Sender<Ask>) {
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     turn::answer(&asked, || {
         let buttons = known_buttons().clone();
-        let mut now = bars().clone();
+        let mut measured = Vec::new();
+        let mut moved = false;
         for button in &buttons {
             let Ok(icon) = measure(window(button.0), &button.1) else {
                 known_buttons().retain(|b| b != button);
                 LOOK_S.store(1, Ordering::Relaxed);
                 let _ = finder.send(Ask::Find);
-                return;
+                continue;
             };
-            for bar in now.iter_mut().filter(|b| b.hwnd == button.0) {
-                bar.icon = icon.or(bar.icon);
+            // Not when another was found meanwhile.
+            if icon.is_some() && known_buttons().contains(button) {
+                measured.push(button.0);
+                for bar in bars().iter_mut().filter(|b| b.hwnd == button.0 && b.icon != icon) {
+                    bar.icon = icon;
+                    moved = true;
+                }
             }
         }
-        store(now);
+        if moved {
+            // The icon may have come to where the cursor is.
+            look_again();
+        }
+        bars().iter().all(|b| b.icon.is_none() || measured.contains(&b.hwnd))
     });
 }
 
@@ -666,7 +708,7 @@ fn patience() -> u32 {
 
 /// The hook's thread. Windows calls [`on_mouse`] from within GetMessageW.
 fn hook_loop(measurer: Sender<Asked>) {
-    MEASURER.set(Some(measurer));
+    MEASURER.set(Some(Measurer::new(measurer)));
     let mut msg = MSG::default();
     unsafe {
         // Makes the message queue, so that messages can be posted.
@@ -716,7 +758,7 @@ thread_local! {
     static LAST: Cell<POINT> = const { Cell::new(POINT { x: 0, y: 0 }) };
     /// When the hook last saw an event away from the icon.
     static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
-    static MEASURER: RefCell<Option<Sender<Asked>>> = const { RefCell::new(None) };
+    static MEASURER: RefCell<Option<Measurer>> = const { RefCell::new(None) };
     static PATIENCE: Cell<u32> = const { Cell::new(PATIENCE_MS) };
 }
 
@@ -734,15 +776,19 @@ unsafe extern "system" fn on_mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
         let event = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
         let pt = event.pt;
         LAST.set(pt);
-        // The icons move when one comes or goes beside them.
-        if wp.0 as u32 == WM_MOUSEWHEEL && near(pt) {
-            MEASURER.with_borrow(|m| m.as_ref().map(|m| turn::measured(m, MEASURE_WAIT)));
-        }
         let made = event.flags & LLMHF_INJECTED != 0;
         let now = unsafe { GetTickCount() };
         // A program may give its events any time.
         let time = if made { now } else { event.time };
-        if !near(pt) {
+        let turned = wp.0 as u32 == WM_MOUSEWHEEL;
+        // The icons move when one comes or goes beside them.
+        let wait = (turned && near(pt)).then(|| turn::measure_wait(now.wrapping_sub(time), PATIENCE.get()));
+        let measured = wait.flatten().is_some_and(|wait| {
+            MEASURER.with_borrow_mut(|m| m.as_mut().is_some_and(|m| m.measured(wait)))
+        });
+        let now = unsafe { GetTickCount() };
+        let near = near(pt);
+        if !near {
             LEFT.set(Some(time));
             let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_LEAVE, WPARAM(0), LPARAM(0)) };
         }
@@ -751,18 +797,10 @@ unsafe extern "system" fn on_mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
             // Windows may take away a hook that was.
             renew();
         }
-        if wp.0 as u32 == WM_MOUSEWHEEL {
-            let went = if !near(pt) {
-                Went::On
-            } else if !late {
-                Went::Kept
-            } else if covers(pt) {
-                Went::ToIcon
-            } else {
-                Went::On
-            };
+        if turned {
+            let went = Sight { near, icon: covers(pt), measured, late: late || stuck(now) }.went();
             let delta = i32::from((event.mouseData >> 16) as i16);
-            if tell(Seen { time: event.time, delta, pt, made, went }) && went == Went::Kept {
+            if tell(Seen { time: event.time, delta, pt, made, went, since: now }) && went == Went::Kept {
                 saw(made, time);
                 return LRESULT(1);
             }
