@@ -201,10 +201,11 @@ impl Osd {
     }
 
     fn hide(&self) {
+        self.panel.orderOut(None);
+        // Last: called from the timer, `self` may be gone with it.
         if let Some(timer) = TIMER.take() {
             timer.invalidate();
         }
-        self.panel.orderOut(None);
     }
 
     /// Hides the window once its time passes from now. In use then, it

@@ -25,30 +25,81 @@ pub fn wheel_units(delta: f64, notches: f64, precise: bool, inverted: bool) -> i
 
 /// The most notches taken to be hidden in one event.
 const HIDDEN: u32 = 8;
+/// How long after the last turn of the wheel, in seconds, an event may still
+/// have others put into it. After more, the system may have seen scrolls that
+/// never came here, as behind the login window.
+const TURNING: f64 = 0.3;
+/// How long after that turn an event may still be one counted ahead, in seconds.
+const QUEUED: f64 = 2.0;
+
+/// A scroll event as macOS tells of it.
+pub struct Scroll {
+    /// How many scroll events the system has seen by now. Those still to come
+    /// here are among them.
+    pub count: u32,
+    /// When it happened, in seconds.
+    pub at: f64,
+    pub delta: f64,
+    /// Of a trackpad.
+    pub precise: bool,
+    /// The delta of the first event put into this one.
+    pub accelerated: f64,
+    /// How far the wheel turned in that one, 0 where macOS does not tell.
+    pub raw: f64,
+}
 
 /// Finds the notches in wheel events. macOS puts several events into one
-/// when they come fast, most of all as the wheel starts to turn: the delta is
-/// that of all of them, the rest that of the first.
+/// when they come fast, most of all as the wheel starts to turn. Counts too
+/// few rather than too many where it cannot be sure.
 #[derive(Default)]
 pub struct Merged {
-    /// How many scroll events the system had seen at the last one here.
-    seen: Option<u32>,
+    /// The system's count at the last event here, and when that happened.
+    last: Option<(u32, f64)>,
+    /// Events the system has seen since and that are not counted yet: still
+    /// to come here, or put into the next one.
+    owed: u32,
+    /// Events counted as put into another one. They may only have been
+    /// waiting, and then still come.
+    ahead: u32,
+    /// When something else than the wheel last scrolled.
+    other: Option<f64>,
 }
 
 impl Merged {
-    /// The notches of an event: `raw` as the wheel told them, or one where
-    /// macOS does not tell, and one for each event put into it. `count` is
-    /// how many the system has seen; to be called for every scroll event.
-    pub fn notches(&mut self, count: u32, delta: f64, accelerated: f64, raw: f64) -> f64 {
-        let seen = self.seen.replace(count).unwrap_or(count);
-        let more = count.wrapping_sub(seen).saturating_sub(1);
-        let raw = if raw == 0.0 { 1.0 } else { raw.abs() };
-        // The slowest turn has a delta of 0.1 whatever its acceleration.
-        if delta.abs() > accelerated.abs() + 0.11 {
-            raw + f64::from(more.min(HIDDEN))
-        } else {
-            raw
+    /// The notches of an event: as the wheel told them, or one, and one for
+    /// each event put into it. To be called for every scroll event.
+    pub fn notches(&mut self, s: &Scroll) -> f64 {
+        let (count, at) = self.last.replace((s.count, s.at)).unwrap_or((s.count, f64::MIN));
+        // It never goes back but to start over.
+        let new = Some(s.count.wrapping_sub(count)).filter(|&n| n <= u32::MAX / 2).unwrap_or(1);
+        if s.precise || s.delta == 0.0 {
+            // Those of a trackpad and sideways ones say nothing of the wheel.
+            self.owed = 0;
+            self.other = Some(s.at);
+            return 0.0;
         }
+        let since = s.at - at;
+        self.owed = if since > TURNING { new.min(1) } else { self.owed.saturating_add(new) };
+        if since > QUEUED {
+            self.ahead = 0;
+        }
+        let raw = if s.raw == 0.0 { 1.0 } else { s.raw.abs() };
+        if self.owed == 0 && self.ahead > 0 {
+            self.ahead -= 1;
+            return (raw - 1.0).max(0.0);
+        }
+        self.owed = self.owed.saturating_sub(1);
+        // The slowest turn has a delta of 0.1 whatever its acceleration.
+        if s.delta.abs() <= s.accelerated.abs() + 0.11 {
+            return raw;
+        }
+        let owed = std::mem::take(&mut self.owed);
+        if self.other.is_some_and(|other| s.at - other <= TURNING) {
+            return raw;
+        }
+        let hidden = owed.min(HIDDEN);
+        self.ahead = self.ahead.saturating_add(hidden);
+        raw + f64::from(hidden)
     }
 }
 
@@ -201,25 +252,126 @@ mod tests {
         assert_eq!(wheel_units(20.0, 4.0, true, false), NOTCH);
     }
 
+    /// The notches of events of a wheel, each with the system's count, when
+    /// it came and whether others were put into it.
+    fn notches(m: &mut Merged, events: &[(u32, f64, bool)]) -> Vec<f64> {
+        let scroll = |&(count, at, merged)| Scroll {
+            count,
+            at,
+            delta: if merged { -6.9 } else { -0.7 },
+            precise: false,
+            accelerated: 0.7,
+            raw: 1.0,
+        };
+        events.iter().map(|e| m.notches(&scroll(e))).collect()
+    }
+
     #[test]
     fn notches_macos_put_together_all_count() {
         let mut m = Merged::default();
-        // Nothing is known of those before the start.
-        assert_eq!(m.notches(640, 5.0, 0.0017, 1.0), 1.0);
         // As seen with a wheel turned faster and faster.
-        assert_eq!(m.notches(641, -0.1, 0.0017, 1.0), 1.0);
-        assert_eq!(m.notches(643, -6.92, 0.73, 1.0), 2.0);
-        assert_eq!(m.notches(644, -7.37, 7.37, 1.0), 1.0);
-        assert_eq!(m.notches(645, -12.5, 12.5, 18.0), 18.0);
-        assert_eq!(m.notches(648, 19.7, -0.74, -1.0), 3.0);
-        // Not told, as for events made by a program.
-        assert_eq!(m.notches(648, 5.0, 0.0, 0.0), 1.0);
-        // Seen by the system but never here, as behind the login window.
-        assert_eq!(m.notches(700, 0.5, 0.5, 1.0), 1.0);
-        assert_eq!(m.notches(900, 5.0, 0.5, 1.0), 9.0);
+        let events = [(641, 0.0, false), (643, 0.04, true), (644, 0.05, false), (647, 0.06, true)];
+        assert_eq!(notches(&mut m, &events), [1.0, 2.0, 1.0, 3.0]);
+        let of = |count, delta, accelerated, raw| Scroll {
+            count,
+            at: 0.07,
+            delta,
+            precise: false,
+            accelerated,
+            raw,
+        };
+        assert_eq!(m.notches(&of(648, -12.5, 12.5, 18.0)), 18.0);
+        assert_eq!(m.notches(&of(650, 19.7, -0.74, -2.0)), 3.0);
+        // The slowest turn is no sign of others.
+        assert_eq!(m.notches(&of(652, 0.1, 0.0017, 0.0)), 1.0);
+    }
+
+    #[test]
+    fn events_still_waiting_count_once() {
+        // Two put into one with three more waiting behind it.
+        let mut m = Merged::default();
+        let events = [
+            (10, 0.0, false),
+            (15, 0.04, true),
+            (15, 0.05, false),
+            (15, 0.06, false),
+            (15, 0.07, false),
+        ];
+        assert_eq!(notches(&mut m, &events), [1.0, 5.0, 0.0, 0.0, 0.0]);
+        // Seen by the system while those waited.
+        let mut m = Merged::default();
+        let events = [
+            (10, 0.0, false),
+            (13, 0.04, true),
+            (14, 0.05, false),
+            (14, 0.06, false),
+            (15, 0.07, false),
+        ];
+        assert_eq!(notches(&mut m, &events).iter().sum::<f64>(), 6.0);
+        // Waiting behind one alone, the next holding two.
+        let mut m = Merged::default();
+        let events = [(10, 0.0, false), (14, 0.04, false), (14, 0.05, true), (14, 0.06, false)];
+        assert_eq!(notches(&mut m, &events).iter().sum::<f64>(), 5.0);
+        // None waits: later turns count as ever.
+        assert_eq!(notches(&mut m, &[(15, 0.2, false), (16, 0.5, false)]), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn never_more_notches_than_events_the_system_saw() {
+        // Every way to put six events into some, handled as late as can be.
+        for cuts in 0..32u32 {
+            for late in 0..6 {
+                let mut m = Merged::default();
+                let mut events = vec![(100, 0.0, false)];
+                let mut size = 0;
+                for i in 0..6 {
+                    size += 1;
+                    if i == 5 || cuts >> i & 1 == 1 {
+                        let count = 100 + (i + 1 + late).min(6);
+                        events.push((count, 0.01 * f64::from(i + 1), size > 1));
+                        size = 0;
+                    }
+                }
+                let counted = notches(&mut m, &events).iter().sum::<f64>();
+                assert!(counted <= 7.0, "{events:?}: {counted}");
+                if late == 0 {
+                    assert_eq!(counted, 7.0, "{events:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scrolls_that_never_came_here_do_not_count() {
+        let mut m = Merged::default();
+        // Nothing is known of those before the start.
+        assert_eq!(notches(&mut m, &[(640, 0.0, true)]), [1.0]);
+        // Behind the login window.
+        assert_eq!(notches(&mut m, &[(700, 60.0, true), (702, 60.04, true)]), [1.0, 2.0]);
+        assert_eq!(notches(&mut m, &[(710, 61.0, false), (711, 61.02, true)]), [1.0, 1.0]);
         // The count starts over.
-        assert_eq!(m.notches(u32::MAX, 0.5, 0.5, 1.0), 1.0);
-        assert_eq!(m.notches(1, 5.0, 0.5, 1.0), 2.0);
+        assert_eq!(notches(&mut m, &[(3, 61.04, true)]), [1.0]);
+    }
+
+    #[test]
+    fn a_trackpad_adds_no_notches_to_the_wheel() {
+        let mut m = Merged::default();
+        assert_eq!(notches(&mut m, &[(10, 0.0, false)]), [1.0]);
+        // Its events are put together too, and go on by themselves.
+        for (count, at) in [(20, 0.02), (30, 0.04)] {
+            let s = Scroll { count, at, delta: 3.0, precise: true, accelerated: 0.0, raw: 0.0 };
+            assert_eq!(m.notches(&s), 0.0);
+        }
+        assert_eq!(notches(&mut m, &[(31, 0.05, true), (38, 0.06, true)]), [1.0, 1.0]);
+        // Some time after its last one the wheel is alone again.
+        assert_eq!(notches(&mut m, &[(39, 0.3, false), (41, 0.35, true)]), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn events_the_system_does_not_count_are_notches() {
+        let mut m = Merged::default();
+        let events = [(10, 0.0, false), (10, 0.1, true), (10, 0.2, false)];
+        assert_eq!(notches(&mut m, &events), [1.0, 1.0, 1.0]);
     }
 
     #[test]

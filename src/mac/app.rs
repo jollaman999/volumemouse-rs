@@ -11,7 +11,9 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventMask, NSEventPhase,
     NSEventType, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusItem, NSWorkspace,
-    NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
+    NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
+    NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
+    NSWorkspaceWillSleepNotification,
 };
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventSource, CGEventSourceStateID, CGEventType,
@@ -23,7 +25,7 @@ use objc2_foundation::{
 
 use super::audio::{self, CoreAudio};
 use super::hotkeys::Hotkeys;
-use super::logic::Merged;
+use super::logic::{Merged, Scroll};
 use super::osd::{self, Osd};
 use super::volume::{Level, Limits, Volume};
 use super::{bar, logic, menu, settings};
@@ -34,6 +36,9 @@ use crate::wheel::Accum;
 
 /// How often the audio device is looked at after a change, in seconds.
 const POLL: f64 = 0.01;
+
+/// What macOS tells when the screen is unlocked.
+const UNLOCKED: &str = "com.apple.screenIsUnlocked";
 
 struct App {
     mtm: MainThreadMarker,
@@ -145,7 +150,7 @@ pub fn run() {
 }
 
 /// Has `delegate` hear from the settings window, and when the Mac goes to
-/// sleep or to another user.
+/// sleep or to another user and comes back.
 fn listen(delegate: &Delegate) {
     let center = NSDistributedNotificationCenter::defaultCenter();
     for (name, selector) in [
@@ -153,6 +158,7 @@ fn listen(delegate: &Delegate) {
         (settings::LENT, sel!(hotkeysLent:)),
         (settings::RETURNED, sel!(hotkeysReturned:)),
         (settings::ASKED, sel!(hotkeysAsked:)),
+        (UNLOCKED, sel!(comesBack:)),
     ] {
         unsafe {
             center.addObserver_selector_name_object_suspensionBehavior(
@@ -169,6 +175,13 @@ fn listen(delegate: &Delegate) {
         for name in [NSWorkspaceWillSleepNotification, NSWorkspaceSessionDidResignActiveNotification] {
             center.addObserver_selector_name_object(delegate, sel!(goesAway:), Some(name), None);
         }
+        for name in [
+            NSWorkspaceDidWakeNotification,
+            NSWorkspaceScreensDidWakeNotification,
+            NSWorkspaceSessionDidBecomeActiveNotification,
+        ] {
+            center.addObserver_selector_name_object(delegate, sel!(comesBack:), Some(name), None);
+        }
     }
 }
 
@@ -177,7 +190,11 @@ fn listen(delegate: &Delegate) {
 /// the levels the device shows.
 fn monitor(mtm: MainThreadMarker) {
     if !watch(NSEventMask::ScrollWheel, NSEventMask::OtherMouseUp) {
-        show_error(mtm, settings::text(&settings::load()).wheel_refused);
+        // Once the program runs: macOS lets none come to the front before.
+        let refused = RcBlock::new(move |_| {
+            show_error(mtm, settings::text(&settings::load()).wheel_refused);
+        });
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.0, false, &refused) };
     }
     watch(NSEventMask::SystemDefined, NSEventMask::empty());
 }
@@ -221,25 +238,26 @@ thread_local! {
 fn turned(event: &NSEvent) {
     let cg = event.CGEvent();
     let field = |field| CGEvent::double_value_field(cg.as_deref(), field);
-    let notches = MERGED.with_borrow_mut(|merged| {
-        merged.notches(
-            CGEventSource::counter_for_event_type(
-                CGEventSourceStateID::CombinedSessionState,
-                CGEventType::ScrollWheel,
-            ),
-            event.scrollingDeltaY(),
-            field(CGEventField::ScrollWheelEventAcceleratedDeltaAxis1),
-            field(CGEventField::ScrollWheelEventRawDeltaAxis1),
-        )
-    });
+    let scroll = Scroll {
+        count: CGEventSource::counter_for_event_type(
+            CGEventSourceStateID::CombinedSessionState,
+            CGEventType::ScrollWheel,
+        ),
+        at: event.timestamp(),
+        delta: event.scrollingDeltaY(),
+        precise: event.hasPreciseScrollingDeltas(),
+        accelerated: field(CGEventField::ScrollWheelEventAcceleratedDeltaAxis1),
+        raw: field(CGEventField::ScrollWheelEventRawDeltaAxis1),
+    };
+    let notches = MERGED.with_borrow_mut(|merged| merged.notches(&scroll));
     // A trackpad goes on scrolling by itself once the fingers are off.
     if event.momentumPhase() != NSEventPhase::None {
         return;
     }
     let units = logic::wheel_units(
-        event.scrollingDeltaY(),
+        scroll.delta,
         notches,
-        event.hasPreciseScrollingDeltas(),
+        scroll.precise,
         event.isDirectionInvertedFromDevice(),
     );
     if units != 0 {
@@ -477,6 +495,12 @@ define_class!(
         #[unsafe(method(goesAway:))]
         fn goes_away(&self, _: &NSNotification) {
             with_app(|app| app.hotkeys.stop_repeating());
+        }
+
+        /// Scrolls the system saw meanwhile did not come here.
+        #[unsafe(method(comesBack:))]
+        fn comes_back(&self, _: &NSNotification) {
+            MERGED.set(Merged::default());
         }
 
         #[unsafe(method(hotkeysLent:))]
