@@ -1,16 +1,34 @@
 //! Settings kept in HKCU\Software\volumemouse-rs, and the sign-in start
-//! as a value of HKCU\...\CurrentVersion\Run.
+//! as a value of HKCU\...\CurrentVersion\Run. Also what the settings
+//! window needs from Windows.
 
-use windows::Win32::Foundation::ERROR_SUCCESS;
+use std::path::PathBuf;
+
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, LPARAM, WPARAM,
+};
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
     REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
     RegDeleteKeyValueW, RegGetValueW, RegSetValueExW,
 };
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+    UnregisterHotKey,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, IsIconic, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow,
+    ShowWindow,
+};
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::config::{Settings, Value};
+use crate::hotkey::Hotkey;
+use crate::text::Text;
+use crate::ui::{self, Host};
 
 const KEY: PCWSTR = w!("Software\\volumemouse-rs");
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -103,7 +121,7 @@ fn write_string(key: PCWSTR, name: PCWSTR, text: &str) {
 }
 
 /// Writes a value, making the key when missing. A failure is dropped: the
-/// setting then lasts until exit only.
+/// setting then lasts until the stored ones are next read.
 fn write(key: PCWSTR, name: PCWSTR, kind: REG_VALUE_TYPE, data: &[u8]) {
     let mut h = HKEY::default();
     unsafe {
@@ -123,6 +141,114 @@ fn write(key: PCWSTR, name: PCWSTR, kind: REG_VALUE_TYPE, data: &[u8]) {
         }
         let _ = RegSetValueExW(h, name, None, kind, Some(data));
         let _ = RegCloseKey(h);
+    }
+}
+
+/// Starts the settings window in a process of its own.
+pub fn start_window() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).arg("--settings").spawn();
+    }
+}
+
+/// Shows the settings window until it is closed, or brings the one already
+/// open to the front.
+pub fn window() -> Result<(), String> {
+    let first = unsafe {
+        // Held until the process ends.
+        let mutex = CreateMutexW(None, false, w!("Local\\volumemouse-rs-settings"));
+        mutex.is_err() || GetLastError() != ERROR_ALREADY_EXISTS
+    };
+    if first {
+        return ui::run(&Windows);
+    }
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), &HSTRING::from(ui::title(&Windows))) {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+    Ok(())
+}
+
+/// How long the settings window waits for the running program.
+const ANSWER_MS: u32 = 1000;
+
+const LANG_CHINESE: u16 = 0x04;
+const LANG_JAPANESE: u16 = 0x11;
+const LANG_KOREAN: u16 = 0x12;
+
+struct Windows;
+
+impl Host for Windows {
+    fn text(&self) -> &'static Text {
+        super::text()
+    }
+
+    fn fonts(&self) -> Vec<PathBuf> {
+        let names: &[&str] = match unsafe { GetUserDefaultUILanguage() } & 0x3ff {
+            LANG_KOREAN => &["malgun.ttf", "gulim.ttc"],
+            LANG_JAPANESE => &["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc"],
+            LANG_CHINESE => &["msyh.ttc", "simsun.ttc"],
+            _ => &["segoeui.ttf"],
+        };
+        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let dir = PathBuf::from(windows).join("Fonts");
+        names.iter().map(|name| dir.join(name)).collect()
+    }
+
+    fn load(&self) -> Settings {
+        load()
+    }
+
+    fn save(&self, settings: &Settings) {
+        save(settings);
+        unsafe {
+            if let Ok(hwnd) = FindWindowW(super::CLASS, PCWSTR::null()) {
+                SendMessageTimeoutW(
+                    hwnd,
+                    super::WM_SETTINGS,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    ANSWER_MS,
+                    None,
+                );
+            }
+        }
+    }
+
+    fn starts_at_sign_in(&self) -> bool {
+        starts_at_sign_in()
+    }
+
+    fn set_start_at_sign_in(&self, on: bool) {
+        set_start_at_sign_in(on);
+    }
+
+    fn key_down(&self, vk: u16) -> bool {
+        unsafe { GetAsyncKeyState(i32::from(vk)) != 0 }
+    }
+
+    /// Registers the hotkey for a moment to find out.
+    fn hotkey_taken(&self, hotkey: Hotkey) -> bool {
+        let modifiers = [
+            (hotkey.ctrl, MOD_CONTROL),
+            (hotkey.alt, MOD_ALT),
+            (hotkey.shift, MOD_SHIFT),
+            (hotkey.win, MOD_WIN),
+        ];
+        let modifiers = modifiers.into_iter().filter(|(on, _)| *on);
+        let modifiers = modifiers.fold(MOD_NOREPEAT, |all, (_, one)| all | one);
+        unsafe {
+            let taken = RegisterHotKey(None, 1, modifiers, u32::from(hotkey.vk)).is_err();
+            if !taken {
+                let _ = UnregisterHotKey(None, 1);
+            }
+            taken
+        }
     }
 }
 

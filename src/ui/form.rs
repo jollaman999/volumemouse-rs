@@ -1,0 +1,214 @@
+//! The window's contents: one row for each setting, in three sections.
+
+use std::ops::RangeInclusive;
+
+use eframe::egui::{
+    self, Align, Button, Color32, Label, Layout, Popup, PopupCloseBehavior, RichText, Slider,
+    SliderClamping, Ui, vec2,
+};
+use eframe::emath::Numeric;
+
+use super::keys::{Refused, Slot};
+use crate::config::{
+    MAX_VOLUME_RANGE, OSD_MS_RANGE, OSD_SIZE_RANGE, OsdPlace, OsdStyle, STEP_RANGE, Settings,
+};
+use crate::text::Text;
+
+pub const ROW_HEIGHT: f32 = 26.0;
+/// The width of the sliders, lists and hotkey fields.
+pub const FIELD_WIDTH: f32 = 170.0;
+/// The width of what follows a field: a slider's value or a button.
+pub const SIDE_WIDTH: f32 = 74.0;
+const LABEL_WIDTH: f32 = 152.0;
+const SECTION_GAP: f32 = 12.0;
+
+pub struct Form {
+    text: &'static Text,
+    pub settings: Settings,
+    pub start: bool,
+    /// The function whose hotkey field waits for a key.
+    pub waiting: Option<Slot>,
+    pub refused: Option<Refused>,
+    /// The defaults were asked for: all of them are to be stored.
+    pub restored: bool,
+}
+
+impl Form {
+    pub fn new(text: &'static Text, settings: Settings, start: bool) -> Self {
+        Self { text, settings, start, waiting: None, refused: None, restored: false }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        let t = self.text;
+        let s = &mut self.settings;
+
+        section(ui, t.general);
+        row(ui, t.step, |ui| percent(ui, &mut s.step, STEP_RANGE));
+        row(ui, t.max_volume, |ui| percent(ui, &mut s.max_volume, MAX_VOLUME_RANGE));
+        row(ui, t.keep_mute, |ui| {
+            ui.checkbox(&mut s.keep_mute, "");
+        });
+        row(ui, t.start, |ui| {
+            ui.checkbox(&mut self.start, "");
+        });
+
+        ui.add_space(SECTION_GAP);
+        section(ui, t.osd_window);
+        let mut style = s.osd_style;
+        row(ui, t.osd_style, |ui| list(ui, "style", &mut style, OsdStyle::ALL, |v| style_name(v, t)));
+        if style != s.osd_style {
+            set_style(s, style);
+        }
+        ui.add_enabled_ui(s.osd_style != OsdStyle::Off, |ui| {
+            row(ui, t.osd_place, |ui| {
+                list(ui, "place", &mut s.osd_place, OsdPlace::ALL, |v| place_name(v, t));
+            });
+            row(ui, t.osd_size, |ui| percent(ui, &mut s.osd_size, OSD_SIZE_RANGE));
+            row(ui, t.osd_time, |ui| seconds(ui, &mut s.osd_ms));
+            row(ui, t.osd_color, |ui| color(ui, &mut s.osd_color));
+        });
+
+        ui.add_space(SECTION_GAP);
+        section(ui, t.hotkeys);
+        for slot in Slot::ALL {
+            row(ui, slot.name(t), |ui| self.hotkey(ui, slot));
+        }
+        // Always there, so the window keeps its height.
+        let refused = match self.refused {
+            Some(Refused::UsedBy(slot, hotkey)) => format!("{}: {hotkey}", slot.name(t)),
+            Some(Refused::Taken) => t.hotkey_taken.to_string(),
+            None => " ".to_string(),
+        };
+        ui.colored_label(ui.visuals().error_fg_color, refused);
+
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            let changed = self.settings != Settings::default();
+            if ui.add_enabled(changed, Button::new(t.defaults)).clicked() {
+                self.settings = Settings::default();
+                self.restored = true;
+                self.waiting = None;
+                self.refused = None;
+            }
+        });
+    }
+
+    fn hotkey(&mut self, ui: &mut Ui, slot: Slot) {
+        let hotkey = *slot.hotkey(&mut self.settings);
+        let waits = self.waiting == Some(slot);
+        let label = if waits {
+            self.text.press_key.to_string()
+        } else {
+            hotkey.map(|h| h.to_string()).unwrap_or_default()
+        };
+        let height = ui.spacing().interact_size.y;
+        let field = Button::new(label).selected(waits).truncate();
+        let field = ui.add_sized([FIELD_WIDTH, height], field);
+        if field.clicked() {
+            self.waiting = (!waits).then_some(slot);
+            self.refused = None;
+        } else if waits && field.clicked_elsewhere() {
+            self.waiting = None;
+        }
+        let clear = Button::new(self.text.clear).min_size(vec2(SIDE_WIDTH, height));
+        if ui.add_enabled(hotkey.is_some(), clear).clicked() {
+            *slot.hotkey(&mut self.settings) = None;
+            self.waiting = None;
+            self.refused = None;
+        }
+    }
+}
+
+/// The one place that changes the OSD's style.
+fn set_style(s: &mut Settings, style: OsdStyle) {
+    s.set_osd_style(style);
+}
+
+fn style_name(style: OsdStyle, t: &Text) -> &'static str {
+    match style {
+        OsdStyle::Off => t.style_off,
+        OsdStyle::Horizontal => t.style_horizontal,
+        OsdStyle::Vertical => t.style_vertical,
+        OsdStyle::Number => t.style_number,
+    }
+}
+
+fn place_name(place: OsdPlace, t: &Text) -> &'static str {
+    match place {
+        OsdPlace::Taskbar => t.place_taskbar,
+        OsdPlace::Bottom => t.place_bottom,
+        OsdPlace::Top => t.place_top,
+        OsdPlace::Center => t.place_center,
+    }
+}
+
+fn section(ui: &mut Ui, title: &str) {
+    ui.label(RichText::new(title).size(17.0).strong());
+    ui.add_space(4.0);
+}
+
+fn row(ui: &mut Ui, label: &str, field: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(ROW_HEIGHT);
+        let size = vec2(LABEL_WIDTH, ROW_HEIGHT);
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_size(size);
+            ui.label(label);
+        });
+        field(ui);
+    });
+}
+
+/// A slider that leaves the value alone until it is moved or typed in.
+fn slider<T: Numeric>(value: &mut T, range: RangeInclusive<T>) -> Slider<'_> {
+    Slider::new(value, range).clamping(SliderClamping::Edits).update_while_editing(false)
+}
+
+fn percent(ui: &mut Ui, value: &mut u32, range: RangeInclusive<u32>) {
+    ui.add(slider(value, range).suffix("%"));
+}
+
+fn seconds(ui: &mut Ui, ms: &mut u32) {
+    let slider = slider(ms, OSD_MS_RANGE)
+        .step_by(100.0)
+        .suffix(" s")
+        .custom_formatter(|ms, _| seconds_text(ms))
+        .custom_parser(|text| text.trim().parse::<f64>().ok().map(|s| s * 1000.0));
+    ui.add(slider);
+}
+
+/// At least one decimal, and as many as the milliseconds need.
+fn seconds_text(ms: f64) -> String {
+    let s = ms / 1000.0;
+    if ms % 100.0 == 0.0 { format!("{s:.1}") } else { s.to_string() }
+}
+
+fn list<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    id: &str,
+    value: &mut T,
+    all: impl IntoIterator<Item = T>,
+    name: impl Fn(T) -> &'static str,
+) {
+    egui::ComboBox::from_id_salt(id).selected_text(name(*value)).show_ui(ui, |ui| {
+        for v in all {
+            ui.selectable_value(value, v, name(v));
+        }
+    });
+}
+
+/// A button in the color, which opens a slider for each of its parts.
+fn color(ui: &mut Ui, rgb: &mut u32) {
+    let [_, mut r, mut g, mut b] = rgb.to_be_bytes();
+    let button = ui.add(
+        Button::new("").fill(Color32::from_rgb(r, g, b)).min_size(ui.spacing().interact_size),
+    );
+    Popup::menu(&button).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        for (name, part) in [("R", &mut r), ("G", &mut g), ("B", &mut b)] {
+            ui.horizontal(|ui| {
+                ui.add_sized([12.0, ROW_HEIGHT], Label::new(name));
+                ui.add(slider(part, 0..=255));
+            });
+        }
+    });
+    *rgb = u32::from_be_bytes([0, r, g, b]);
+}

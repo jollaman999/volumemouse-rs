@@ -1,0 +1,540 @@
+//! The settings window, the same on every OS. It runs in a process of its
+//! own, so the resident program never loads the graphics. What differs by
+//! OS is behind [`Host`].
+
+mod form;
+mod keys;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui::{self, vec2};
+
+use crate::config::{Settings, Value};
+use crate::hotkey::Hotkey;
+use crate::icon;
+use crate::text::{self, Text};
+use form::Form;
+use keys::{Keys, Press};
+
+/// What the window needs from the OS.
+pub trait Host {
+    fn text(&self) -> &'static Text;
+    /// Font files that draw [`Host::text`], best first.
+    fn fonts(&self) -> Vec<PathBuf>;
+    fn load(&self) -> Settings;
+    /// Stores the settings and has the running program read them again.
+    fn save(&self, settings: &Settings);
+    fn starts_at_sign_in(&self) -> bool;
+    fn set_start_at_sign_in(&self, on: bool);
+    /// Whether the key of a Windows virtual-key code is down, or was since
+    /// the last call.
+    fn key_down(&self, vk: u16) -> bool;
+    /// Whether another program holds the hotkey.
+    fn hotkey_taken(&self, hotkey: Hotkey) -> bool;
+}
+
+/// What draws the window: OpenGL, and Direct3D where that fails.
+#[cfg(windows)]
+const RENDERERS: [eframe::Renderer; 2] = [eframe::Renderer::Glow, eframe::Renderer::Wgpu];
+#[cfg(not(windows))]
+const RENDERERS: [eframe::Renderer; 1] = [eframe::Renderer::Glow];
+
+const WIDTH: f32 = 460.0;
+const MARGIN: egui::Margin = egui::Margin::symmetric(24, 16);
+const TITLE_BAR: f32 = 32.0;
+const TASKBAR: f32 = 48.0;
+/// How often the settings are read again, in seconds: the tray menu may
+/// change them too.
+const READ_EVERY: f64 = 0.5;
+
+/// Whose text needs no font of the OS.
+const LANGID_EN_US: u16 = 0x0409;
+
+const ICON_SIZE: u32 = 64;
+const ICON_RGB: [u8; 3] = [0x00, 0x78, 0xd4];
+
+/// The window's title, by which a second start finds the first window.
+pub fn title(host: &dyn Host) -> String {
+    format!("{} - volumemouse-rs", host.text().settings)
+}
+
+/// Shows the window until it is closed.
+pub fn run(host: &dyn Host) -> Result<(), String> {
+    let (fonts, text) = fonts(host);
+    let height = content_height(&fonts, text);
+    let mut result = Ok(());
+    for renderer in RENDERERS {
+        let options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([WIDTH, height])
+                .with_resizable(false)
+                .with_maximize_button(false)
+                .with_icon(egui::IconData {
+                    rgba: icon::speaker(ICON_SIZE, ICON_RGB),
+                    width: ICON_SIZE,
+                    height: ICON_SIZE,
+                }),
+            renderer,
+            centered: true,
+            ..Default::default()
+        };
+        let fonts = fonts.clone();
+        result = eframe::run_native(
+            &title(host),
+            options,
+            Box::new(move |cc| {
+                prepare(&cc.egui_ctx, fonts);
+                Ok(Box::new(Window::new(host, text, height)))
+            }),
+        )
+        .map_err(|e| e.to_string());
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
+}
+
+/// egui's fonts with the OS's own font first, and the text to show:
+/// English when no font for the user's language can be read.
+fn fonts(host: &dyn Host) -> (egui::FontDefinitions, &'static Text) {
+    let mut fonts = egui::FontDefinitions::default();
+    let Some(bytes) = host.fonts().iter().find_map(|path| std::fs::read(path).ok()) else {
+        return (fonts, text::for_langid(LANGID_EN_US));
+    };
+    let name = "system".to_string();
+    fonts.font_data.insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
+    for family in fonts.families.values_mut() {
+        family.insert(0, name.clone());
+    }
+    (fonts, host.text())
+}
+
+fn prepare(ctx: &egui::Context, fonts: egui::FontDefinitions) {
+    ctx.set_fonts(fonts);
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = vec2(8.0, 3.0);
+        style.spacing.button_padding = vec2(10.0, 3.0);
+        style.spacing.interact_size = vec2(form::SIDE_WIDTH, form::ROW_HEIGHT);
+        style.spacing.icon_width = 18.0;
+        style.spacing.icon_width_inner = 11.0;
+        style.spacing.slider_width = form::FIELD_WIDTH;
+        style.spacing.combo_width = form::FIELD_WIDTH;
+        let widgets = &mut style.visuals.widgets;
+        widgets.noninteractive.fg_stroke.color = widgets.inactive.fg_stroke.color;
+        for font in style.text_styles.values_mut() {
+            font.size = 14.0;
+        }
+    });
+}
+
+/// The height of everything in the window, laid out without one.
+fn content_height(fonts: &egui::FontDefinitions, text: &'static Text) -> f32 {
+    let ctx = egui::Context::default();
+    prepare(&ctx, fonts.clone());
+    let mut form = Form::new(text, Settings::default(), false);
+    let mut height = 0.0;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(WIDTH, 4000.0))),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        ui.set_width(WIDTH - MARGIN.sum().x);
+        form.show(ui);
+        height = ui.min_rect().height();
+    });
+    output.textures_delta.clear();
+    height.ceil() + MARGIN.sum().y + 2.0
+}
+
+struct Window<'a> {
+    host: &'a dyn Host,
+    form: Form,
+    /// The settings and the sign-in start as last stored or read.
+    stored: (Settings, bool),
+    read_at: f64,
+    keys: Keys,
+    /// The height opened with, until the window is fitted to the screen.
+    height: Option<f32>,
+}
+
+impl<'a> Window<'a> {
+    fn new(host: &'a dyn Host, text: &'static Text, height: f32) -> Self {
+        let stored = (host.load(), host.starts_at_sign_in());
+        Self {
+            host,
+            form: Form::new(text, stored.0, stored.1),
+            stored,
+            read_at: 0.0,
+            keys: Keys::default(),
+            height: Some(height),
+        }
+    }
+
+    /// Moves the window, opened in the middle of the screen, to the middle
+    /// of what a taskbar leaves of it, and lowers it to that when higher.
+    fn fit(&mut self, ctx: &egui::Context) {
+        let (screen, outer) = ctx.input(|i| (i.viewport().monitor_size, i.viewport().outer_rect));
+        let (Some(height), Some(screen), Some(outer)) = (self.height, screen, outer) else {
+            return;
+        };
+        self.height = None;
+        let cut = (height - (screen.y - TASKBAR - TITLE_BAR)).max(0.0);
+        if cut > 0.0 {
+            let size = vec2(WIDTH, height - cut);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        }
+        let up = vec2(0.0, (TASKBAR - cut) / 2.0);
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(outer.min - up));
+    }
+
+    /// Stores a change once no mouse button is down, so a drag is stored
+    /// at its end; without one, takes over what others changed.
+    fn sync(&mut self, now: f64, pointer_down: bool) {
+        let shown = (self.form.settings, self.form.start);
+        if shown != self.stored || self.form.restored {
+            if !pointer_down {
+                self.store();
+            }
+        } else if now - self.read_at >= READ_EVERY {
+            self.stored = (self.host.load(), self.host.starts_at_sign_in());
+            (self.form.settings, self.form.start) = self.stored;
+            self.read_at = now;
+        }
+    }
+
+    fn store(&mut self) {
+        let shown = (self.form.settings, self.form.start);
+        let restored = std::mem::take(&mut self.form.restored);
+        if shown.0 != self.stored.0 || restored {
+            if !restored {
+                self.form.settings = with_changes(self.host.load(), &self.stored.0, &shown.0);
+            }
+            self.host.save(&self.form.settings);
+        }
+        if shown.1 != self.stored.1 {
+            self.host.set_start_at_sign_in(shown.1);
+        }
+        self.stored = (self.form.settings, shown.1);
+    }
+
+    /// Takes the hotkey pressed for the waiting field, if any.
+    fn listen(&mut self, focused: bool) {
+        let Some(slot) = self.form.waiting else {
+            self.keys = Keys::default();
+            return;
+        };
+        if !focused {
+            self.form.waiting = None;
+            return;
+        }
+        match self.keys.pressed(|vk| self.host.key_down(vk)) {
+            Some(Press::Cancel) => self.form.waiting = None,
+            Some(Press::Hotkey(hotkey)) => {
+                self.form.waiting = None;
+                let taken = |h| self.host.hotkey_taken(h);
+                self.form.refused = slot.put(&mut self.form.settings, hotkey, taken).err();
+            }
+            None => {}
+        }
+    }
+}
+
+/// `latest` with what was changed from `before` to `after`. The OSD's last
+/// style goes with its style.
+fn with_changes(latest: Settings, before: &Settings, after: &Settings) -> Settings {
+    let mut values = latest.values();
+    let styled = before.osd_style != after.osd_style;
+    for ((value, before), after) in values.iter_mut().zip(before.values()).zip(after.values()) {
+        if before != after || (styled && after.0 == "OsdLast") {
+            *value = after;
+        }
+    }
+    let get = |name: &str| values.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
+    Settings::read(
+        |name| match get(name) {
+            Some(Value::Number(n)) => Some(n),
+            _ => None,
+        },
+        |name| match get(name) {
+            Some(Value::Text(t)) => Some(t),
+            _ => None,
+        },
+    )
+}
+
+impl eframe::App for Window<'_> {
+    /// Keeps the keys meant for a hotkey from moving the focus or pressing
+    /// a button.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.form.waiting.is_some() {
+            input.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.fit(&ctx);
+        self.listen(ctx.input(|i| i.focused));
+        let frame = egui::Frame::central_panel(ui.style()).inner_margin(MARGIN);
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.form.show(ui));
+        });
+        let (now, pointer_down) = ctx.input(|i| (i.time, i.pointer.any_down()));
+        self.sync(now, pointer_down);
+        if self.form.waiting.is_some() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after_secs(READ_EVERY as f32);
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.store();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use super::*;
+    use crate::config::{OsdPlace, OsdStyle};
+
+    #[derive(Default)]
+    struct Fake {
+        settings: Cell<Option<Settings>>,
+        start: Cell<bool>,
+        saves: Cell<u32>,
+        down: RefCell<Vec<u16>>,
+        taken: Cell<bool>,
+    }
+
+    impl Host for Fake {
+        fn text(&self) -> &'static Text {
+            text::for_langid(0x0412)
+        }
+        fn fonts(&self) -> Vec<PathBuf> {
+            vec!["/nowhere/font.ttf".into()]
+        }
+        fn load(&self) -> Settings {
+            self.settings.get().unwrap_or_default()
+        }
+        fn save(&self, settings: &Settings) {
+            self.settings.set(Some(*settings));
+            self.saves.set(self.saves.get() + 1);
+        }
+        fn starts_at_sign_in(&self) -> bool {
+            self.start.get()
+        }
+        fn set_start_at_sign_in(&self, on: bool) {
+            self.start.set(on);
+        }
+        fn key_down(&self, vk: u16) -> bool {
+            self.down.borrow().contains(&vk)
+        }
+        fn hotkey_taken(&self, _: Hotkey) -> bool {
+            self.taken.get()
+        }
+    }
+
+    fn window(host: &Fake) -> Window<'_> {
+        Window::new(host, host.text(), 0.0)
+    }
+
+    #[test]
+    fn a_drag_is_stored_once_at_its_end() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        for step in 3..10 {
+            w.form.settings.step = step;
+            w.sync(1.0, true);
+        }
+        assert_eq!(host.saves.get(), 0);
+        w.sync(1.0, false);
+        w.sync(1.1, false);
+        assert_eq!((host.saves.get(), host.load().step), (1, 9));
+        w.form.start = true;
+        w.sync(1.2, false);
+        assert_eq!((host.saves.get(), host.start.get()), (1, true));
+    }
+
+    #[test]
+    fn changes_by_others_are_taken_over() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        host.settings.set(Some(Settings { step: 5, ..Settings::default() }));
+        host.start.set(true);
+        w.sync(READ_EVERY, false);
+        assert_eq!((w.form.settings.step, w.form.start), (5, true));
+        w.form.settings.keep_mute = false;
+        w.sync(READ_EVERY + 0.1, false);
+        let s = host.load();
+        assert_eq!((s.step, s.keep_mute, host.saves.get()), (5, false, 1));
+    }
+
+    /// Something else changes the stored settings, the tray menu mostly.
+    fn elsewhere(host: &Fake, change: impl FnOnce(&mut Settings)) {
+        let mut s = host.load();
+        change(&mut s);
+        host.settings.set(Some(s));
+    }
+
+    #[test]
+    fn storing_keeps_what_others_changed_since_the_last_read() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        elsewhere(&host, |s| (s.step, s.keep_mute) = (10, false));
+        w.form.settings.osd_size = 150;
+        w.sync(0.1, false);
+        let expected =
+            Settings { step: 10, keep_mute: false, osd_size: 150, ..Settings::default() };
+        assert_eq!((host.load(), w.form.settings), (expected, expected));
+    }
+
+    #[test]
+    fn a_drag_keeps_what_others_changed_during_it() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        w.form.settings.osd_size = 120;
+        w.sync(0.1, true);
+        elsewhere(&host, |s| (s.step, s.osd_size) = (10, 80));
+        w.form.settings.osd_size = 150;
+        w.sync(5.0, true);
+        assert_eq!(host.load().osd_size, 80);
+        w.sync(5.1, false);
+        let s = host.load();
+        assert_eq!((s.step, s.osd_size, host.saves.get()), (10, 150, 1));
+    }
+
+    #[test]
+    fn restoring_the_defaults_stores_them_all() {
+        let host = Fake::default();
+        host.settings.set(Some(Settings { osd_size: 150, ..Settings::default() }));
+        let mut w = window(&host);
+        elsewhere(&host, |s| s.step = 10);
+        w.form.settings = Settings::default();
+        w.form.restored = true;
+        w.sync(0.1, false);
+        assert_eq!((host.load(), w.form.settings), (Settings::default(), Settings::default()));
+        assert!(!w.form.restored);
+    }
+
+    #[test]
+    fn every_setting_is_taken_from_the_side_that_changed_it() {
+        let changed = Settings {
+            step: 7,
+            keep_mute: false,
+            max_volume: 60,
+            osd_style: OsdStyle::Number,
+            osd_last: OsdStyle::Number,
+            osd_place: OsdPlace::Center,
+            osd_size: 150,
+            osd_ms: 1250,
+            osd_color: 0xff8000,
+            hot_up: Hotkey::parse("Ctrl+Alt+Up"),
+            hot_down: Hotkey::parse("Ctrl+Alt+Down"),
+            hot_mute: Hotkey::parse("F9"),
+            hot_mic_mute: Hotkey::parse("Shift+Win+M"),
+            hot_output: Hotkey::parse("Ctrl+]"),
+        };
+        let default = Settings::default();
+        assert_eq!(with_changes(default, &default, &changed), changed);
+        assert_eq!(with_changes(changed, &default, &default), changed);
+        assert_eq!(with_changes(changed, &changed, &default), default);
+    }
+
+    #[test]
+    fn the_last_style_goes_with_the_style() {
+        let styled = |styles: &[OsdStyle]| {
+            let mut s = Settings::default();
+            styles.iter().for_each(|&style| s.set_osd_style(style));
+            s
+        };
+        let before = styled(&[OsdStyle::Vertical]);
+        let off = styled(&[OsdStyle::Vertical, OsdStyle::Off]);
+        // Another style was stored meanwhile.
+        let mut got = with_changes(styled(&[OsdStyle::Number]), &before, &off);
+        assert_eq!((got.osd_style, got.osd_last), (OsdStyle::Off, OsdStyle::Vertical));
+        got.toggle_osd();
+        assert_eq!(got.osd_style, OsdStyle::Vertical);
+        // Turned off meanwhile, and something else changed here.
+        let sized = Settings { osd_size: 150, ..before };
+        let got = with_changes(off, &before, &sized);
+        assert_eq!(got, Settings { osd_size: 150, ..off });
+    }
+
+    #[test]
+    fn showing_the_window_changes_nothing() {
+        let ctx = egui::Context::default();
+        let odd = Settings {
+            step: 7,
+            max_volume: 63,
+            osd_size: 133,
+            osd_ms: 1250,
+            osd_color: 0x010203,
+            ..Settings::default()
+        };
+        let mut form = Form::new(text::for_langid(LANGID_EN_US), odd, false);
+        // Tab goes into each value box and out of it again.
+        for _ in 0..60 {
+            for pressed in [true, false] {
+                let tab = egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let input = egui::RawInput { events: vec![tab], ..Default::default() };
+                ctx.run_ui(input, |ui| form.show(ui)).textures_delta.clear();
+                assert_eq!(form.settings, odd);
+            }
+        }
+    }
+
+    #[test]
+    fn a_waiting_field_takes_a_hotkey() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        let ctrl_k = Hotkey::parse("Ctrl+K");
+        w.form.waiting = Some(keys::Slot::Mute);
+        w.listen(true);
+        *host.down.borrow_mut() = vec![0x11, 0x4b];
+        w.listen(true);
+        assert_eq!((w.form.settings.hot_mute, w.form.waiting), (ctrl_k, None));
+
+        // The same for another function, then one another program holds.
+        for (vk, taken, why) in [
+            (0x4b, false, keys::Refused::UsedBy(keys::Slot::Mute, ctrl_k.unwrap())),
+            (0x4c, true, keys::Refused::Taken),
+        ] {
+            host.taken.set(taken);
+            host.down.borrow_mut().clear();
+            w.listen(true);
+            w.form.waiting = Some(keys::Slot::Up);
+            w.listen(true);
+            *host.down.borrow_mut() = vec![0x11, vk];
+            w.listen(true);
+            assert_eq!(w.form.settings.hot_up, None);
+            assert_eq!(w.form.refused, Some(why));
+        }
+
+        w.form.waiting = Some(keys::Slot::Up);
+        w.listen(false);
+        assert_eq!(w.form.waiting, None);
+    }
+
+    #[test]
+    fn english_without_a_font() {
+        let (_, t) = fonts(&Fake::default());
+        assert_eq!(t.settings, text::for_langid(LANGID_EN_US).settings);
+    }
+
+    #[test]
+    fn height_fits_a_small_screen() {
+        let height = content_height(&egui::FontDefinitions::default(), text::for_langid(0));
+        assert!((400.0..640.0).contains(&height), "{height}");
+    }
+}

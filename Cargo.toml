@@ -8,7 +8,20 @@ authors = ["jollaman999"]
 repository = "https://github.com/jollaman999/volumemouse-rs"
 publish = false
 
+# The settings window. OpenGL draws it where it can.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+
+# For the settings window's tests, which run on Linux too.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11"] }
+
 [target.'cfg(windows)'.dependencies]
+# wgpu draws the settings window where OpenGL 2.0 is missing (Remote Desktop,
+# a virtual machine without a graphics driver): Direct3D 12 alone, which has
+# a software renderer where there is no GPU.
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30", default-features = false, features = ["dx12"] }
 windows = { version = "0.101", default-features = false, features = [
     "std",
     "Win32_Foundation",

@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Result, w};
 
-use crate::config::{OsdPlace, Settings};
+use crate::config::{OsdPlace, OsdStyle, Settings};
 use crate::icon;
 use crate::osd_layout::{Content, Hit, Layout, Rect, Shape, Spot};
 
@@ -145,6 +145,22 @@ impl Osd {
         }
     }
 
+    /// Takes on changed settings if the window is up, after a drag if there
+    /// is one. Hides the volume when they turn it off.
+    pub fn follow(&self, settings: &Settings) {
+        let Some(s) = shown().filter(|_| unsafe { IsWindowVisible(self.hwnd) }.as_bool()) else {
+            return;
+        };
+        let look = Look { settings: *settings, ..s.next.unwrap_or(s.look) };
+        if DRAGGING.get() {
+            SHOWN.set(Some(Shown { next: Some(look), ..s }));
+        } else if settings.osd_style == OsdStyle::Off && matches!(s.content, Content::Level { .. }) {
+            hide(self.hwnd);
+        } else {
+            self.put(look, s.content);
+        }
+    }
+
     fn put(&self, look: Look, content: Content) {
         let up = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
         let old = shown().filter(|_| up);
@@ -175,7 +191,7 @@ impl Osd {
     /// Takes on what came during the drag that just ended.
     fn drag_ended(&self) {
         match shown() {
-            Some(Shown { content, next: Some(next), .. }) => self.put(next, content),
+            Some(Shown { next: Some(next), .. }) => self.follow(&next.settings),
             _ => restart_timer(self.hwnd),
         }
     }
@@ -208,6 +224,13 @@ impl Osd {
 /// one size.
 fn same_place(a: &Look, b: &Look) -> bool {
     (a.settings.osd_place, a.settings.osd_size) == (b.settings.osd_place, b.settings.osd_size)
+}
+
+fn hide(hwnd: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), HIDE_TIMER);
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
 }
 
 /// Hides the window once its time passes from now.
@@ -320,8 +343,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             // In use: the timer keeps running and looks again.
             WM_TIMER if wp.0 == HIDE_TIMER && (DRAGGING.get() || under_cursor(hwnd)) => LRESULT(0),
             WM_TIMER if wp.0 == HIDE_TIMER => {
-                let _ = KillTimer(Some(hwnd), HIDE_TIMER);
-                let _ = ShowWindow(hwnd, SW_HIDE);
+                hide(hwnd);
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),

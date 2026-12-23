@@ -12,7 +12,7 @@ mod settings;
 mod taskbar;
 mod tray;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -43,6 +43,11 @@ pub fn text() -> &'static Text {
 
 /// The tray icon's callback message.
 const WM_TRAY: u32 = WM_APP + 1;
+/// The settings window stored new settings. Answered once they are in use,
+/// or at once when the app is in use further up the stack.
+const WM_SETTINGS: u32 = WM_APP + 3;
+
+const CLASS: PCWSTR = w!("volumemouse-rs");
 
 /// HID usage page and usage of a mouse.
 const USAGE_PAGE_GENERIC: u16 = 0x01;
@@ -60,18 +65,40 @@ struct App {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    /// The stored settings changed and are still to be read.
+    static STALE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Runs `f` on the app unless it is already in use further up the stack
 /// (a modal loop dispatching a message), when the message is dropped.
+/// Settings that changed meanwhile are read once `f` is done.
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+    APP.with(|a| {
+        let mut app = a.try_borrow_mut().ok()?;
+        let app = app.as_mut()?;
+        let r = f(app);
+        while STALE.take() {
+            app.reload();
+        }
+        Some(r)
+    })
+}
+
+fn show_error(e: impl std::fmt::Display) {
+    let text = HSTRING::from(format!("volumemouse-rs: {e}"));
+    unsafe { MessageBoxW(None, &text, w!("volumemouse-rs"), MB_OK | MB_ICONERROR) };
+}
+
+/// The settings window alone, in a process of its own.
+pub fn open_settings() {
+    if let Err(e) = settings::window() {
+        show_error(e);
+    }
 }
 
 pub fn run() {
     if let Err(e) = start() {
-        let text = HSTRING::from(format!("volumemouse-rs: {e}"));
-        unsafe { MessageBoxW(None, &text, w!("volumemouse-rs"), MB_OK | MB_ICONERROR) };
+        show_error(e);
         return;
     }
     let mut msg = MSG::default();
@@ -97,7 +124,7 @@ fn start() -> Result<()> {
         let class = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance,
-            lpszClassName: w!("volumemouse-rs"),
+            lpszClassName: CLASS,
             ..Default::default()
         };
         RegisterClassW(&class);
@@ -105,7 +132,7 @@ fn start() -> Result<()> {
         // broadcasts such as TaskbarCreated and WM_SETTINGCHANGE.
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW,
-            w!("volumemouse-rs"),
+            CLASS,
             w!("volumemouse-rs"),
             WS_POPUP,
             0,
@@ -166,6 +193,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             with_app(|app| app.audio.as_ref().map(|a| a.heard(level, message_time())));
             LRESULT(0)
         }
+        WM_SETTINGS => {
+            STALE.set(true);
+            with_app(|_| ());
+            LRESULT(0)
+        }
         WM_SETTINGCHANGE => {
             // A theme change may turn the taskbar light or dark.
             with_app(|app| app.tray.refresh());
@@ -216,6 +248,11 @@ unsafe fn wheel_delta(lp: LPARAM) -> Option<i32> {
 }
 
 impl App {
+    fn reload(&mut self) {
+        self.settings = settings::load();
+        self.osd.follow(&self.settings);
+    }
+
     fn wheel(&mut self, delta: i32) {
         // Over the OSD the wheel works as it does over the taskbar.
         let place = taskbar::under_cursor();
@@ -274,6 +311,7 @@ fn show_menu(hwnd: HWND) {
     };
     match choice {
         tray::Choice::OpenPage => tray::open_page(),
+        tray::Choice::OpenSettings => settings::start_window(),
         tray::Choice::Step(step) => update(|app| app.settings.step = step),
         tray::Choice::ToggleOsd => update(|app| app.settings.toggle_osd()),
         tray::Choice::ToggleKeepMute => update(|app| app.settings.keep_mute = !app.settings.keep_mute),
@@ -284,9 +322,12 @@ fn show_menu(hwnd: HWND) {
     }
 }
 
+/// Changes the settings as they are stored now, not as last read here.
 fn update(change: impl FnOnce(&mut App)) {
     with_app(|app| {
+        app.settings = settings::load();
         change(app);
         settings::save(&app.settings);
+        app.osd.follow(&app.settings);
     });
 }

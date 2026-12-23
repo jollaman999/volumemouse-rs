@@ -8,8 +8,10 @@ mod config;
 mod hotkey;
 mod icon;
 mod osd_layout;
-#[allow(dead_code)]
 mod text;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ui;
 mod watch;
 mod wheel;
 #[cfg(windows)]
@@ -17,7 +19,11 @@ mod win;
 
 fn main() {
     #[cfg(windows)]
-    win::run();
+    if std::env::args().any(|arg| arg == "--settings") {
+        win::open_settings();
+    } else {
+        win::run();
+    }
     #[cfg(not(windows))]
     eprintln!("volumemouse-rs runs on Windows only");
 }

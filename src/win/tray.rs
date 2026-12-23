@@ -21,6 +21,7 @@ use crate::icon;
 /// What a menu choice asks for.
 pub enum Choice {
     OpenPage,
+    OpenSettings,
     Step(u32),
     ToggleOsd,
     ToggleKeepMute,
@@ -32,6 +33,7 @@ pub enum Choice {
 const TIP: &str = "volumemouse-rs";
 
 const ID_VERSION: u32 = 1;
+const ID_SETTINGS: u32 = 2;
 const ID_STEP: u32 = 100;
 const ID_OSD: u32 = 200;
 const ID_START: u32 = 201;
@@ -110,6 +112,7 @@ pub fn menu(hwnd: HWND, now: config::Settings, starts: bool) -> Option<Choice> {
         let menu = CreatePopupMenu().ok()?;
         let version = format!("{} {}", t.version, env!("CARGO_PKG_VERSION"));
         let _ = AppendMenuW(menu, MF_STRING, ID_VERSION as usize, &HSTRING::from(version));
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS as usize, &HSTRING::from(t.settings));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let steps = CreatePopupMenu().ok()?;
         for s in config::STEPS {
@@ -140,6 +143,7 @@ pub fn menu(hwnd: HWND, now: config::Settings, starts: bool) -> Option<Choice> {
         let _ = DestroyMenu(menu);
         match id {
             ID_VERSION => Some(Choice::OpenPage),
+            ID_SETTINGS => Some(Choice::OpenSettings),
             ID_OSD => Some(Choice::ToggleOsd),
             ID_KEEP_MUTE => Some(Choice::ToggleKeepMute),
             ID_START => Some(Choice::ToggleStart),
