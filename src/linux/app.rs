@@ -38,9 +38,11 @@ const REPLACED: Duration = Duration::from_secs(10);
 struct App {
     events: Sender<Event>,
     updates: Watch,
-    /// The new version found, and whether it is being installed.
+    /// The new version found, whether it is being installed, and whether the
+    /// last try to failed.
     found: Option<Release>,
     installing: bool,
+    failed: bool,
     accum: Accum,
     audio: Audio,
     settings: Settings,
@@ -113,7 +115,8 @@ pub fn run() {
         }
     };
     let mut audio = Audio::new(events.clone());
-    let view = View { settings, starts: settings::starts_at_sign_in(), outputs: audio.outputs(), offer: Offer::None };
+    let (starts, outputs) = (settings::starts_at_sign_in(), audio.outputs());
+    let view = View { settings, starts, outputs, offer: Offer::None, failed: false };
     settings::listen(events.clone());
     let updates = Watch::start(settings::Updates, {
         let events = events.clone();
@@ -127,6 +130,7 @@ pub fn run() {
         updates,
         found: None,
         installing: false,
+        failed: false,
         accum: Accum::default(),
         audio,
         settings,
@@ -490,7 +494,7 @@ impl App {
             Choice::OpenDownloads => settings::open_page(update::RELEASES_PAGE),
             Choice::Update => {
                 if let Some(release) = self.found.clone().filter(|_| !self.installing) {
-                    self.installing = true;
+                    (self.installing, self.failed) = (true, false);
                     self.updates.install(release);
                     self.refresh_menu();
                 }
@@ -525,6 +529,7 @@ impl App {
                     self.tell(t.update_found, t.update_ready.into(), button);
                 }
                 self.found = Some(release);
+                self.failed = false;
                 self.refresh_menu();
             }
             update::Event::Installed(_) => self.restart(),
@@ -532,9 +537,10 @@ impl App {
         }
     }
 
-    /// The new version stays in the menu, to be tried again.
+    /// The new version stays in the menu, to be tried again, and the page to
+    /// download it from gets there: the message may never be seen.
     fn update_failed(&mut self, why: String) {
-        self.installing = false;
+        (self.installing, self.failed) = (false, true);
         let t = text(&self.settings);
         let without = format!("{why}\n{}", update::RELEASES_PAGE);
         let button = Button { label: t.open_downloads.into(), choice: Choice::OpenDownloads, without };
@@ -598,7 +604,7 @@ impl App {
                 Some(release) => Offer::Ready(release.version.clone()),
                 None => Offer::None,
             };
-            tray.update(View { settings: self.settings, starts, outputs, offer });
+            tray.update(View { settings: self.settings, starts, outputs, offer, failed: self.failed });
         }
     }
 }

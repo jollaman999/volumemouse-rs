@@ -52,6 +52,8 @@ pub struct View {
     pub starts: bool,
     pub outputs: Outputs,
     pub offer: Offer,
+    /// Whether the last try to install it failed.
+    pub failed: bool,
 }
 
 /// `MENU` is whether the left button opens the menu too. It opens the
@@ -122,7 +124,7 @@ impl<const MENU: bool> ksni::Tray for Item<MENU> {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let View { settings, starts, outputs, offer } = &self.view;
+        let View { settings, starts, outputs, offer, failed } = &self.view;
         let t = text(settings);
         let steps = config::STEPS.map(|step| check(&format!("{step}%"), step == settings.step, Choice::Step(step)));
         let devices = outputs.list.iter().map(|device| {
@@ -134,6 +136,9 @@ impl<const MENU: bool> ksni::Tray for Item<MENU> {
             Offer::None => {}
             Offer::Ready(version) => items.push(item(&t.update_to(version), Choice::Update)),
             Offer::Busy => items.push(grayed(t.updating)),
+        }
+        if *failed {
+            items.push(item(t.open_downloads, Choice::OpenDownloads));
         }
         items.extend([
             item(t.settings, Choice::OpenSettings),
