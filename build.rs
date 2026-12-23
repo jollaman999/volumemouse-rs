@@ -3,6 +3,9 @@
 //! cursor and window positions are in physical pixels) and the version
 //! information. Fails the build when windres fails, so an exe never ships
 //! without its manifest.
+//!
+//! For macOS, writes what the Makefile puts in the .app next to the
+//! program: the icon and Info.plist.
 
 use std::path::Path;
 use std::process::Command;
@@ -10,6 +13,8 @@ use std::process::Command;
 #[allow(dead_code)]
 #[path = "src/icon.rs"]
 mod icon;
+#[path = "src/mac/icns.rs"]
+mod icns;
 
 /// The year in the copyright notice of the version information.
 const COPYRIGHT_YEAR: &str = "2026";
@@ -22,9 +27,78 @@ const ICON_RGB: [u8; 3] = [0x00, 0x78, 0xd4];
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/icon.rs");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        return;
+    println!("cargo:rerun-if-changed=src/mac/icns.rs");
+    match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("windows") => windows(),
+        Ok("macos") => macos(),
+        _ => {}
     }
+}
+
+/// The oldest macOS that Rust and the settings window support on both
+/// processors.
+const MACOS_MINIMUM: &str = "11.0";
+
+fn macos() {
+    let out = std::env::var("OUT_DIR").expect("set by cargo");
+    // The program goes next to Cargo's directory "build".
+    let build = Path::new(&out).ancestors().find(|dir| dir.ends_with("build"));
+    let dir = build.and_then(Path::parent).expect("inside the target directory");
+    let icns = icns::icns(|size| icon::speaker(size, ICON_RGB));
+    std::fs::write(dir.join("volumemouse-rs.icns"), icns).expect("write the icon");
+    std::fs::write(dir.join("Info.plist"), info_plist()).expect("write Info.plist");
+}
+
+/// LSUIElement: no icon in the Dock.
+fn info_plist() -> String {
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    let license = std::env::var("CARGO_PKG_LICENSE").unwrap_or_default();
+    let authors = std::env::var("CARGO_PKG_AUTHORS").unwrap_or_default().replace(':', ", ");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.jollaman999.volumemouse-rs</string>
+	<key>CFBundleName</key>
+	<string>volumemouse-rs</string>
+	<key>CFBundleExecutable</key>
+	<string>volumemouse-rs</string>
+	<key>CFBundleIconFile</key>
+	<string>volumemouse-rs</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>{version}</string>
+	<key>CFBundleVersion</key>
+	<string>{version}</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>ko</string>
+		<string>ja</string>
+		<string>zh-Hans</string>
+	</array>
+	<key>LSMinimumSystemVersion</key>
+	<string>{MACOS_MINIMUM}</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright (c) {COPYRIGHT_YEAR} {authors}. {license}</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+fn windows() {
     let out = std::env::var("OUT_DIR").expect("set by cargo");
     let out = Path::new(&out);
     let ico = out.join("volumemouse-rs.ico");

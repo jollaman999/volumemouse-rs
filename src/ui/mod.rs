@@ -68,6 +68,18 @@ pub fn title(host: &dyn Host) -> String {
     format!("{} - volumemouse-rs", host.text().settings)
 }
 
+/// The empty one leaves the bundle's own icon in the Dock.
+fn window_icon() -> egui::IconData {
+    if cfg!(target_os = "macos") {
+        return egui::IconData::default();
+    }
+    egui::IconData {
+        rgba: icon::speaker(ICON_SIZE, ICON_RGB),
+        width: ICON_SIZE,
+        height: ICON_SIZE,
+    }
+}
+
 /// Shows the window until it is closed.
 pub fn run(host: &dyn Host) -> Result<(), String> {
     let (fonts, text) = fonts(host);
@@ -79,11 +91,7 @@ pub fn run(host: &dyn Host) -> Result<(), String> {
                 .with_inner_size([WIDTH, height])
                 .with_resizable(false)
                 .with_maximize_button(false)
-                .with_icon(egui::IconData {
-                    rgba: icon::speaker(ICON_SIZE, ICON_RGB),
-                    width: ICON_SIZE,
-                    height: ICON_SIZE,
-                }),
+                .with_icon(window_icon()),
             renderer,
             centered: true,
             ..Default::default()
@@ -113,11 +121,43 @@ fn fonts(host: &dyn Host) -> (egui::FontDefinitions, &'static Text) {
         return (fonts, text::for_langid(LANGID_EN_US));
     };
     let name = "system".to_string();
-    fonts.font_data.insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
+    fonts.font_data.insert(name.clone(), Arc::new(centered(bytes, 0)));
     for family in fonts.families.values_mut() {
         family.insert(0, name.clone());
     }
     (fonts, host.text())
+}
+
+/// Font `index` of a file, drawn in the middle of its lines: egui puts all
+/// of the space between lines below the text.
+fn centered(file: Vec<u8>, index: u32) -> egui::FontData {
+    let y_offset_factor = line_gap(&file, index).unwrap_or(0.0) / 2.0;
+    let tweak = egui::FontTweak { y_offset_factor, ..Default::default() };
+    egui::FontData { index, ..egui::FontData::from_owned(file) }.tweak(tweak)
+}
+
+/// The space font `index` of a file asks for between lines, in parts of its
+/// size. Only a collection has fonts past 0.
+fn line_gap(file: &[u8], index: u32) -> Option<f32> {
+    let u16_at = |at: usize| Some(u16::from_be_bytes(*file.get(at..)?.first_chunk()?));
+    let u32_at = |at: usize| Some(u32::from_be_bytes(*file.get(at..)?.first_chunk()?) as usize);
+    let font = if file.starts_with(b"ttcf") {
+        if index as usize >= u32_at(8)? {
+            return None;
+        }
+        u32_at(12 + 4 * index as usize)?
+    } else if index == 0 {
+        0
+    } else {
+        return None;
+    };
+    let table = |tag: &[u8]| {
+        let mut records = (0..usize::from(u16_at(font + 4)?)).map(|i| font + 12 + 16 * i);
+        u32_at(records.find(|&at| file.get(at..at + 4) == Some(tag))? + 8)
+    };
+    let em = u16_at(table(b"head")? + 18)?;
+    let gap = u16_at(table(b"hhea")? + 8)?.cast_signed();
+    (em > 0).then(|| f32::from(gap) / f32::from(em))
 }
 
 fn prepare(ctx: &egui::Context, fonts: egui::FontDefinitions) {
@@ -214,18 +254,24 @@ impl<'a> Window<'a> {
     }
 
     /// Stores a change once no mouse button is down, so a drag is stored
-    /// at its end; without one, takes over what others changed.
-    fn sync(&mut self, now: f64, pointer_down: bool) {
+    /// at its end; without one, takes over what others changed. Whether
+    /// that is still to be shown.
+    fn sync(&mut self, now: f64, pointer_down: bool) -> bool {
         let shown = (self.form.settings, self.form.start);
         if shown != self.stored || self.form.restored {
             if !pointer_down {
                 self.store();
             }
+            false
         } else if now - self.read_at >= READ_EVERY {
+            let before = (self.stored, self.form.missing);
             self.stored = (self.host.load(), self.host.starts_at_sign_in());
             (self.form.settings, self.form.start) = self.stored;
             self.form.missing = self.host.hotkeys_missing();
             self.read_at = now;
+            before != (self.stored, self.form.missing)
+        } else {
+            false
         }
     }
 
@@ -364,12 +410,13 @@ impl eframe::App for Window<'_> {
             egui::ScrollArea::vertical().show(ui, |ui| self.form.show(ui));
         });
         let (now, pointer_down) = ctx.input(|i| (i.time, i.pointer.any_down()));
-        self.sync(now, pointer_down);
+        let changed = self.sync(now, pointer_down);
         self.lend(now);
-        if self.form.waiting.is_some() {
+        if changed || self.form.waiting.is_some() {
             ctx.request_repaint();
         } else {
-            ctx.request_repaint_after_secs(READ_EVERY as f32);
+            let left = READ_EVERY - (now - self.read_at);
+            ctx.request_repaint_after_secs(left.clamp(0.01, READ_EVERY) as f32);
         }
     }
 
@@ -643,7 +690,9 @@ mod tests {
         let mut w = window(&host);
         assert_eq!(w.form.warning(), None);
         host.missing.set([false, true, false, false, false]);
-        w.sync(READ_EVERY, false);
+        assert!(!w.sync(READ_EVERY / 2.0, false));
+        assert!(w.sync(READ_EVERY, false));
+        assert!(!w.sync(READ_EVERY * 1.5, false));
         assert_eq!(w.form.warning().as_deref(), Some(w.form.text().hotkey_taken));
         // What was just refused comes first.
         let used = Hotkey::parse("F9").unwrap();
@@ -651,8 +700,68 @@ mod tests {
         assert_ne!(w.form.warning().as_deref(), Some(w.form.text().hotkey_taken));
         w.form.refused = None;
         host.missing.set([false; 5]);
-        w.sync(READ_EVERY * 2.0, false);
+        assert!(w.sync(READ_EVERY * 2.0, false));
         assert_eq!(w.form.warning(), None);
+    }
+
+    /// A font file with only the tables looked at, starting `at` bytes into
+    /// its file.
+    fn font_file(at: usize, em: u16, gap: i16) -> Vec<u8> {
+        let mut f = vec![0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0];
+        for (tag, offset) in [(b"head", 44), (b"hhea", 64)] {
+            f.extend(tag);
+            f.extend([0; 4]);
+            f.extend(((at + offset) as u32).to_be_bytes());
+            f.extend([0; 4]);
+        }
+        f.extend([0; 18]);
+        f.extend(em.to_be_bytes());
+        f.extend([0; 8]);
+        f.extend(gap.to_be_bytes());
+        f
+    }
+
+    /// A collection of two fonts, with half and a quarter of a line gap.
+    fn collection() -> Vec<u8> {
+        let mut f = b"ttcf\0\x01\0\0\0\0\0\x02\0\0\0\x14".to_vec();
+        let first = font_file(20, 1000, 500);
+        let second = 20 + first.len();
+        f.extend((second as u32).to_be_bytes());
+        f.extend(first);
+        f.extend(font_file(second, 1000, 250));
+        f
+    }
+
+    #[test]
+    fn line_gap_of_a_font_file() {
+        assert_eq!(line_gap(&font_file(0, 2048, 1024), 0), Some(0.5));
+        assert_eq!(line_gap(&font_file(0, 1000, 0), 0), Some(0.0));
+        assert_eq!(line_gap(&font_file(0, 1000, -250), 0), Some(-0.25));
+        assert_eq!(line_gap(&font_file(0, 1000, 500), 1), None);
+        assert_eq!([0, 1, 2].map(|i| line_gap(&collection(), i)), [Some(0.5), Some(0.25), None]);
+    }
+
+    #[test]
+    fn each_font_is_moved_by_half_its_own_gap() {
+        for (index, shift) in [(0, 0.25), (1, 0.125), (2, 0.0)] {
+            let font = centered(collection(), index);
+            assert_eq!((font.index, font.tweak.y_offset_factor), (index, shift));
+        }
+    }
+
+    #[test]
+    fn no_line_gap_of_a_broken_font_file() {
+        let whole = font_file(0, 2048, 1024);
+        for end in 0..whole.len() {
+            assert_eq!(line_gap(&whole[..end], 0), None, "{end}");
+        }
+        let whole = collection();
+        for end in 0..whole.len() {
+            assert_eq!(line_gap(&whole[..end], 1), None, "{end}");
+        }
+        assert_eq!(line_gap(&font_file(0, 0, 1024), 0), None);
+        assert_eq!(line_gap(b"ttcf\0\x01\0\0\0\0\0\x01\xff\xff\xff\xff", 0), None);
+        assert_eq!(line_gap(&[0xff; 64], 0), None);
     }
 
     #[test]

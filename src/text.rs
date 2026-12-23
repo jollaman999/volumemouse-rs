@@ -1,5 +1,6 @@
 //! The words the user sees, in English, Korean, Japanese or Simplified
-//! Chinese after the Windows display language. Pure data, tested on any OS.
+//! Chinese after the display language of Windows or macOS. Pure data, tested
+//! on any OS.
 
 pub struct Text {
     /// Before the version number in the menu.
@@ -40,6 +41,11 @@ pub struct Text {
     pub hotkey_taken: &'static str,
     pub output_device: &'static str,
     pub microphone: &'static str,
+    /// After the microphone's name.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub cannot_mute: &'static str,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub wheel_refused: &'static str,
     pub defaults: &'static str,
 }
 
@@ -61,7 +67,7 @@ const EN: Text = Text {
     style_vertical: "Vertical bar",
     style_number: "Number only",
     osd_place: "Position",
-    place_taskbar: "Next to the taskbar",
+    place_taskbar: if cfg!(target_os = "macos") { "Next to the menu bar" } else { "Next to the taskbar" },
     place_bottom: "Bottom center",
     place_top: "Top center",
     place_center: "Center of the screen",
@@ -78,6 +84,8 @@ const EN: Text = Text {
     hotkey_taken: "Another program uses this hotkey",
     output_device: "Output device",
     microphone: "Microphone",
+    cannot_mute: "Can't be muted",
+    wheel_refused: "The mouse wheel can't be read, so it won't change the volume. Hotkeys and the menu still work.",
     defaults: "Restore defaults",
 };
 
@@ -99,7 +107,7 @@ const KO: Text = Text {
     style_vertical: "세로 막대",
     style_number: "숫자만",
     osd_place: "위치",
-    place_taskbar: "작업 표시줄 옆",
+    place_taskbar: if cfg!(target_os = "macos") { "메뉴 막대 옆" } else { "작업 표시줄 옆" },
     place_bottom: "화면 아래 가운데",
     place_top: "화면 위 가운데",
     place_center: "화면 한가운데",
@@ -116,6 +124,8 @@ const KO: Text = Text {
     hotkey_taken: "다른 프로그램이 쓰는 단축키입니다",
     output_device: "출력 장치",
     microphone: "마이크",
+    cannot_mute: "음소거할 수 없음",
+    wheel_refused: "마우스 휠을 읽을 수 없어 휠로 볼륨을 바꿀 수 없습니다. 단축키와 메뉴는 쓸 수 있습니다.",
     defaults: "기본값으로",
 };
 
@@ -137,7 +147,7 @@ const JA: Text = Text {
     style_vertical: "縦バー",
     style_number: "数字のみ",
     osd_place: "位置",
-    place_taskbar: "タスクバーの横",
+    place_taskbar: if cfg!(target_os = "macos") { "メニューバーの横" } else { "タスクバーの横" },
     place_bottom: "画面下部の中央",
     place_top: "画面上部の中央",
     place_center: "画面の中央",
@@ -154,6 +164,8 @@ const JA: Text = Text {
     hotkey_taken: "他のアプリが使用しているショートカット キーです",
     output_device: "出力デバイス",
     microphone: "マイク",
+    cannot_mute: "ミュートできません",
+    wheel_refused: "マウス ホイールを読み取れないため、ホイールで音量を変更できません。ショートカット キーとメニューは使えます。",
     defaults: "既定値に戻す",
 };
 
@@ -175,7 +187,7 @@ const ZH_CN: Text = Text {
     style_vertical: "垂直条",
     style_number: "仅数字",
     osd_place: "位置",
-    place_taskbar: "任务栏旁边",
+    place_taskbar: if cfg!(target_os = "macos") { "菜单栏旁边" } else { "任务栏旁边" },
     place_bottom: "屏幕底部居中",
     place_top: "屏幕顶部居中",
     place_center: "屏幕正中央",
@@ -192,6 +204,8 @@ const ZH_CN: Text = Text {
     hotkey_taken: "此快捷键已被其他程序使用",
     output_device: "输出设备",
     microphone: "麦克风",
+    cannot_mute: "无法静音",
+    wheel_refused: "无法读取鼠标滚轮，因此不能用滚轮调节音量。快捷键和菜单仍可使用。",
     defaults: "恢复默认值",
 };
 
@@ -235,14 +249,16 @@ mod tests {
                 hotkeys, max_volume, osd_style, style_off, style_horizontal, style_vertical,
                 style_number, osd_place, place_taskbar, place_bottom, place_top, place_center,
                 osd_size, osd_time, osd_color, hot_up, hot_down, hot_mute, hot_mic_mute,
-                hot_output, press_key, clear, hotkey_taken, output_device, microphone, defaults,
+                hot_output, press_key, clear, hotkey_taken, output_device, microphone,
+                cannot_mute, wheel_refused, defaults,
             } = *t;
             for s in [
                 version, step, osd, keep_mute, start, exit, settings, general, osd_window,
                 hotkeys, max_volume, osd_style, style_off, style_horizontal, style_vertical,
                 style_number, osd_place, place_taskbar, place_bottom, place_top, place_center,
                 osd_size, osd_time, osd_color, hot_up, hot_down, hot_mute, hot_mic_mute,
-                hot_output, press_key, clear, hotkey_taken, output_device, microphone, defaults,
+                hot_output, press_key, clear, hotkey_taken, output_device, microphone,
+                cannot_mute, wheel_refused, defaults,
             ] {
                 assert!(!s.is_empty());
             }
