@@ -105,9 +105,10 @@ const STILL_AFTER: f64 = 0.3;
 const ICON_SIZE: u32 = 64;
 const ICON_RGB: [u8; 3] = [0x00, 0x78, 0xd4];
 
-/// The window's title, by which a second start finds the first window.
+/// The window's title, by which a second start finds the first window. In
+/// the language the window is in.
 pub fn title(host: &dyn Host) -> String {
-    title_in(language(host, &host.load()))
+    title_in(Drawn::new(host, language(host, &host.load()), false).shown)
 }
 
 fn title_in(lang: Lang) -> String {
@@ -152,7 +153,7 @@ pub fn run(host: &dyn Host) -> Result<(), String> {
         let drawn = drawn.clone();
         let updates = &updates;
         result = eframe::run_native(
-            &title(host),
+            &title_in(drawn.shown),
             options,
             Box::new(move |cc| {
                 prepare(&cc.egui_ctx, drawn.fonts.clone());
@@ -452,7 +453,7 @@ impl<'a> Window<'a> {
         self.form.no_font.clone_from(&self.drawn.no_font);
         ctx.set_fonts(self.drawn.fonts.clone());
         if changed {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_in(lang)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_in(self.drawn.shown)));
             // The next frame fits the window to the new height.
             self.height = self.drawn.height();
             self.fitted = self.fitted.map(|(screen, _)| (screen, now));
@@ -659,9 +660,15 @@ impl eframe::App for Window<'_> {
             self.fit(&ctx, screen, ctx.input(|i| i.time));
         }
         self.listen(ctx.input(|i| i.focused));
-        let frame = egui::Frame::central_panel(ui.style()).inner_margin(MARGIN);
+        // The bar to scroll with is at the edge of the window, not over the
+        // form.
+        let margin = egui::Margin { right: 0, ..MARGIN };
+        let frame = egui::Frame::central_panel(ui.style()).inner_margin(margin);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.form.show(ui));
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.set_max_width(WIDTH - MARGIN.sum().x);
+                self.form.show(ui);
+            });
         });
         let (now, pointer_down) = ctx.input(|i| (i.time, i.pointer.any_down()));
         let changed = self.sync(now, pointer_down);
@@ -1212,7 +1219,8 @@ mod tests {
         assert_eq!(choose(Some(Lang::Ja)), (text::of(Lang::En).exit, vec![Lang::Ja]));
         assert_eq!(choose(Some(Lang::Es)), ("Salir", vec![]));
         assert_eq!(choose(None), (text::of(Lang::En).exit, vec![Lang::Ko]));
-        assert_eq!(title(&host), "설정 - volumemouse-rs");
+        // The window is in English without a font for Korean.
+        assert_eq!(title(&host), "Settings - volumemouse-rs");
     }
 
     #[test]
