@@ -22,6 +22,8 @@ use crate::text;
 use crate::ui::keys::Slot;
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
+/// The names of the desktops' own parts of the portal start like this.
+const BACKENDS: &str = "org.freedesktop.impl.portal.desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
 const BUS: &str = "org.freedesktop.DBus";
@@ -80,7 +82,7 @@ impl Hotkeys {
     /// portal to start.
     pub fn new(events: Sender<Event>) -> Option<Self> {
         let connection = Builder::session().ok()?.method_timeout(PATIENCE).build().ok()?;
-        register(&connection);
+        let named = register(&connection);
         let version = connection
             .call_method(
                 Some(PORTAL),
@@ -102,6 +104,13 @@ impl Hotkeys {
             .and_then(|rule| rule.add_arg(PORTAL))
             .ok()?;
         bus.add_match_rule(owner.build()).ok()?;
+        let backend = signal()
+            .sender(BUS)
+            .and_then(|rule| rule.interface(BUS))
+            .and_then(|rule| rule.member(OWNER_CHANGED))
+            .and_then(|rule| rule.arg0ns(BACKENDS))
+            .ok()?;
+        bus.add_match_rule(backend.build()).ok()?;
         let (tell, told) = mpsc::channel();
         let bound = Arc::new(Mutex::new(Bound::default()));
         let worker = Worker {
@@ -113,6 +122,7 @@ impl Hotkeys {
             step: Step::Idle,
             made: 0,
             owner: sender(&version),
+            named,
             again: None,
             lost: None,
             lent: None,
@@ -200,6 +210,8 @@ struct Worker {
     /// The connection of the portal that has the session. Empty when it went
     /// away, as another does not know this program yet.
     owner: String,
+    /// Whether that portal knows the program by its name.
+    named: bool,
     /// When to ask a portal that went away again.
     again: Option<Instant>,
     /// When a portal that went away while it was asked counts as failed.
@@ -270,14 +282,13 @@ impl Worker {
             return;
         }
         if self.owner.is_empty() {
-            register(&self.connection);
+            self.named = register(&self.connection);
         }
         let token = self.token();
+        let session = session_name(self.named, self.made);
         let options = HashMap::from([
             ("handle_token", Value::from(token.as_str())),
-            // Desktops that know the program by no other name keep its
-            // hotkeys under this one.
-            ("session_handle_token", Value::from("volumemouse_rs")),
+            ("session_handle_token", Value::from(session.as_str())),
         ]);
         let reply = self.connection.call_method(
             Some(PORTAL),
@@ -405,6 +416,11 @@ impl Worker {
                 let (name, old, new): (String, String, String) = body.deserialize()?;
                 if name == PORTAL {
                     self.moved(turn(&self.owner, &old, &new));
+                } else if name.starts_with(BACKENDS) && !old.is_empty() && self.has_session() {
+                    // The hotkeys may have gone with it, which the portal
+                    // does not tell. Asking starts it again.
+                    self.held = None;
+                    self.again = Some(Instant::now() + GONE);
                 }
             }
             "Closed" if self.is_ours(path) => {
@@ -431,6 +447,10 @@ impl Worker {
             // It may have ended over what was asked: not again by itself.
             _ => self.lost = Some(Instant::now() + GONE),
         }
+    }
+
+    fn has_session(&self) -> bool {
+        matches!(self.step, Step::Bound { .. })
     }
 
     fn is_ours(&self, path: &ObjectPath) -> bool {
@@ -522,16 +542,26 @@ impl Worker {
 
 /// Names this program to the portal, which does not know one the desktop did
 /// not start itself. It has to be the first call to a portal. Without its
-/// .desktop file installed, or with an older portal, it stays without.
-fn register(connection: &Connection) {
+/// .desktop file installed, or with an older portal, it stays without. True
+/// when the portal took the name.
+fn register(connection: &Connection) -> bool {
     let none: HashMap<&str, Value> = HashMap::new();
-    let _ = connection.call_method(
+    let named = connection.call_method(
         Some(PORTAL),
         PATH,
         Some("org.freedesktop.host.portal.Registry"),
         "Register",
         &(APP_ID, none),
     );
+    named.is_ok()
+}
+
+/// The name of the session for the `made`th request. A desktop that knows the
+/// program by no other name keeps its hotkeys under this one, so it has to
+/// stay the same there. Elsewhere it is a new one each time: after its portal
+/// was killed, Plasma still has the old session and gives none of that name.
+fn session_name(named: bool, made: u32) -> String {
+    if named { format!("volumemouse_rs_{made}") } else { "volumemouse_rs".to_string() }
 }
 
 /// The connection a message came from.
@@ -710,6 +740,12 @@ mod tests {
         assert_eq!(turn(":1.9", "", ":1.9"), Turn::Same);
         // One that never had a session.
         assert_eq!(turn("", ":1.9", ""), Turn::Same);
+    }
+
+    #[test]
+    fn sessions_have_new_names_where_they_can() {
+        assert_ne!(session_name(true, 1), session_name(true, 2));
+        assert_eq!(session_name(false, 1), session_name(false, 2));
     }
 
     #[test]

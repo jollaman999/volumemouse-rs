@@ -74,11 +74,14 @@ fn system_language() -> Lang {
     lang::from_locale(&locale.unwrap_or_default())
 }
 
+/// The language chosen, or else that of the session. English when no font
+/// has its letters, as in the settings window.
 fn language(settings: &Settings) -> Lang {
-    settings.language.unwrap_or_else(system_language)
+    let lang = settings.language.unwrap_or_else(system_language);
+    if fonts::lacks(lang) { Lang::En } else { lang }
 }
 
-/// The text in the language chosen, or else that of the session.
+/// The text in that language.
 fn text(settings: &Settings) -> &'static Text {
     text::of(language(settings))
 }

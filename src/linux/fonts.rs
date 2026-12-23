@@ -2,6 +2,7 @@
 //! no library of it is needed.
 
 use std::process::Command;
+use std::sync::Mutex;
 
 use crate::lang::Lang;
 use crate::ui::FontFile;
@@ -43,6 +44,22 @@ pub fn files(own: Lang) -> Vec<FontFile> {
 /// exist.
 pub fn of(lang: Lang) -> Vec<FontFile> {
     matching(lang).into_iter().chain(known(lang)).collect()
+}
+
+/// Whether no font has the letters of a language. One installed later counts
+/// from the next start.
+pub fn lacks(lang: Lang) -> bool {
+    static KNOWN: Mutex<Vec<(Lang, bool)>> = Mutex::new(Vec::new());
+    if !lang.needs_font() {
+        return false;
+    }
+    let mut known = KNOWN.lock().unwrap();
+    if let Some(&(_, lacks)) = known.iter().find(|k| k.0 == lang) {
+        return lacks;
+    }
+    let lacks = !of(lang).iter().any(|font| font.path.exists());
+    known.push((lang, lacks));
+    lacks
 }
 
 fn known(lang: Lang) -> Vec<FontFile> {

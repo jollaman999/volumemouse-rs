@@ -3,10 +3,10 @@
 use std::sync::OnceLock;
 use std::sync::mpsc::Sender;
 
-use ksni::blocking::TrayMethods;
+use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem, SubMenu};
 
-use super::logic::ScrollUnit;
+use super::logic::{ScrollUnit, left_opens_menu};
 use super::{Event, text};
 use crate::config::{self, OsdStyle, Settings};
 use crate::icon;
@@ -54,28 +54,41 @@ pub struct View {
     pub offer: Offer,
 }
 
-struct Item {
+/// `MENU` is whether the left button opens the menu too. It opens the
+/// settings otherwise.
+pub struct Item<const MENU: bool> {
     view: View,
     scroll_unit: ScrollUnit,
     events: Sender<Event>,
 }
 
-impl Item {
+impl<const MENU: bool> Item<MENU> {
     fn send(&self, event: Event) {
         let _ = self.events.send(event);
     }
+
+    /// Whether the panel may show the name at the icon. waybar does so right
+    /// where the volume window comes up, and over it. It takes the title for
+    /// a missing tip.
+    fn has_tip(&self) -> bool {
+        self.scroll_unit != ScrollUnit::Notch
+    }
 }
 
-impl ksni::Tray for Item {
-    /// The left button opens the menu too.
-    const MENU_ON_ACTIVATE: bool = true;
+impl<const MENU: bool> ksni::Tray for Item<MENU> {
+    const MENU_ON_ACTIVATE: bool = MENU;
+
+    /// Not called with `MENU`.
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.send(Event::Menu(Choice::OpenSettings));
+    }
 
     fn id(&self) -> String {
         NAME.into()
     }
 
     fn title(&self) -> String {
-        NAME.into()
+        if self.has_tip() { NAME.into() } else { String::new() }
     }
 
     fn category(&self) -> ksni::Category {
@@ -100,11 +113,12 @@ impl ksni::Tray for Item {
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         static ICONS: OnceLock<Vec<ksni::Icon>> = OnceLock::new();
-        ICONS.get_or_init(|| ICON_SIZES.map(pixmap).to_vec()).clone()
+        let edged = self.scroll_unit == ScrollUnit::Notch;
+        ICONS.get_or_init(|| ICON_SIZES.map(|size| pixmap(size, edged)).to_vec()).clone()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
-        ksni::ToolTip { title: NAME.into(), ..Default::default() }
+        ksni::ToolTip { title: self.title(), ..Default::default() }
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -136,31 +150,31 @@ impl ksni::Tray for Item {
     }
 }
 
-fn item(label: &str, choice: Choice) -> MenuItem<Item> {
+fn item<const MENU: bool>(label: &str, choice: Choice) -> MenuItem<Item<MENU>> {
     StandardItem {
         label: escape(label),
-        activate: Box::new(move |item: &mut Item| item.send(Event::Menu(choice.clone()))),
+        activate: Box::new(move |item: &mut Item<MENU>| item.send(Event::Menu(choice.clone()))),
         ..Default::default()
     }
     .into()
 }
 
-fn grayed(label: &str) -> MenuItem<Item> {
+fn grayed<const MENU: bool>(label: &str) -> MenuItem<Item<MENU>> {
     StandardItem { label: escape(label), enabled: false, ..Default::default() }.into()
 }
 
-fn check(label: &str, checked: bool, choice: Choice) -> MenuItem<Item> {
+fn check<const MENU: bool>(label: &str, checked: bool, choice: Choice) -> MenuItem<Item<MENU>> {
     CheckmarkItem {
         label: escape(label),
         checked,
-        activate: Box::new(move |item: &mut Item| item.send(Event::Menu(choice.clone()))),
+        activate: Box::new(move |item: &mut Item<MENU>| item.send(Event::Menu(choice.clone()))),
         ..Default::default()
     }
     .into()
 }
 
 /// A menu in the menu, gray when empty.
-fn menu(label: &str, submenu: Vec<MenuItem<Item>>) -> MenuItem<Item> {
+fn menu<const MENU: bool>(label: &str, submenu: Vec<MenuItem<Item<MENU>>>) -> MenuItem<Item<MENU>> {
     SubMenu { label: escape(label), enabled: !submenu.is_empty(), submenu, ..Default::default() }.into()
 }
 
@@ -169,30 +183,73 @@ fn escape(label: &str) -> String {
     label.replace('_', "__")
 }
 
-/// The speaker as the panel takes it: alpha, red, green and blue.
-fn pixmap(size: u32) -> ksni::Icon {
+/// The speaker as the panel takes it: alpha, red, green and blue. `edged`
+/// has a white edge around it: waybar has its icons on a blue of its own.
+fn pixmap(size: u32, edged: bool) -> ksni::Icon {
     let mut data = icon::speaker(size, ICON_RGB);
+    if edged {
+        add_edge(&mut data, size as usize);
+    }
     data.chunks_exact_mut(4).for_each(|pixel| pixel.rotate_right(1));
     ksni::Icon { width: size as i32, height: size as i32, data }
 }
 
-pub struct Tray(ksni::blocking::Handle<Item>);
+/// Puts a white one, larger by an edge, under an image of `size` pixels a
+/// side: red, green, blue and alpha.
+fn add_edge(data: &mut [u8], size: usize) {
+    let alpha: Vec<u8> = data.chunks_exact(4).map(|pixel| pixel[3]).collect();
+    let width = size.div_ceil(24);
+    for (at, pixel) in data.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (at % size, at / size);
+        let around = |v: usize| v.saturating_sub(width)..(v + width + 1).min(size);
+        let edge = around(y).flat_map(|y| around(x).map(move |x| y * size + x)).map(|at| alpha[at]).max();
+        let (over, under) = (u32::from(pixel[3]), u32::from(edge.unwrap_or_default()));
+        // Both are of one shape, so the lower one shows through as far as
+        // the upper one leaves it.
+        let shown = under * (255 - over) / 255;
+        let all = over + shown;
+        for color in &mut pixel[..3] {
+            *color = (u32::from(*color) * over + 255 * shown).checked_div(all).unwrap_or_default() as u8;
+        }
+        pixel[3] = all as u8;
+    }
+}
+
+pub enum Tray {
+    /// The left button opens the menu.
+    Menu(Handle<Item<true>>),
+    /// The left button opens the settings.
+    Settings(Handle<Item<false>>),
+}
 
 impl Tray {
     /// Shows the icon, or, while there is no tray yet, as soon as there is
     /// one. Fails without a session bus.
     pub fn new(view: View, events: Sender<Event>) -> Result<Self, String> {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        let item = Item { view, scroll_unit: ScrollUnit::of(&desktop), events }.assume_sni_available(true);
-        item.spawn().map(Self).map_err(|e| e.to_string())
+        let scroll_unit = ScrollUnit::of(&desktop);
+        if left_opens_menu(&desktop) {
+            let item = Item::<true> { view, scroll_unit, events };
+            item.assume_sni_available(true).spawn().map(Self::Menu)
+        } else {
+            let item = Item::<false> { view, scroll_unit, events };
+            item.assume_sni_available(true).spawn().map(Self::Settings)
+        }
+        .map_err(|e| e.to_string())
     }
 
     pub fn update(&self, view: View) {
-        self.0.update(|item| item.view = view);
+        match self {
+            Self::Menu(handle) => _ = handle.update(|item| item.view = view),
+            Self::Settings(handle) => _ = handle.update(|item| item.view = view),
+        }
     }
 
     pub fn remove(self) {
-        self.0.shutdown().wait();
+        match self {
+            Self::Menu(handle) => handle.shutdown().wait(),
+            Self::Settings(handle) => handle.shutdown().wait(),
+        }
     }
 }
 
@@ -202,10 +259,23 @@ mod tests {
 
     #[test]
     fn icon_bytes() {
-        let icon = pixmap(16);
+        let icon = pixmap(16, false);
         assert_eq!(icon.data.len(), 16 * 16 * 4);
         // Inside the speaker's box, 3 across and 8 down.
         assert_eq!(icon.data[(8 * 16 + 3) * 4..][..4], [0xff, 0x00, 0x78, 0xd4]);
+    }
+
+    #[test]
+    fn an_edge_goes_around() {
+        // One pixel of a color in the middle of 5 by 5.
+        let mut data = vec![0; 5 * 5 * 4];
+        data[12 * 4..][..4].copy_from_slice(&[1, 2, 3, 255]);
+        add_edge(&mut data, 5);
+        for (at, pixel) in data.chunks_exact(4).enumerate() {
+            let near = (1..4).contains(&(at % 5)) && (1..4).contains(&(at / 5));
+            let wanted = if at == 12 { [1, 2, 3, 255] } else if near { [255; 4] } else { [0; 4] };
+            assert_eq!(pixel, wanted, "{at}");
+        }
     }
 
     #[test]

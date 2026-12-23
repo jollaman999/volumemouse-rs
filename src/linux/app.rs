@@ -410,7 +410,7 @@ impl App {
         if notches == 0 {
             return;
         }
-        let Some(level) = self.audio.step(notches, &self.settings) else {
+        let Some(level) = self.audio.wheel(notches, at.is_some(), &self.settings) else {
             return;
         };
         match (&mut self.desktop, at) {

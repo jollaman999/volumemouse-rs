@@ -41,12 +41,21 @@ pub enum ScrollUnit {
     Unknown,
 }
 
+/// Whether XDG_CURRENT_DESKTOP names one of `names`.
+fn is_one(desktop: &str, names: &[&str]) -> bool {
+    desktop.split(':').any(|d| names.iter().any(|n| d.eq_ignore_ascii_case(n)))
+}
+
+/// Whether the left button opens the menu of a tray icon that says it has
+/// nothing but one. In these it does nothing then.
+pub fn left_opens_menu(desktop: &str) -> bool {
+    !is_one(desktop, &["X-Cinnamon", "Cinnamon", "MATE"])
+}
+
 impl ScrollUnit {
     /// The unit by XDG_CURRENT_DESKTOP.
     pub fn of(desktop: &str) -> Self {
-        let has = |names: &[&str]| {
-            desktop.split(':').any(|d| names.iter().any(|n| d.eq_ignore_ascii_case(n)))
-        };
+        let has = |names: &[&str]| is_one(desktop, names);
         if has(&["KDE", "LXQt"]) {
             Self::Wheel
         } else if has(&["sway", "Hyprland", "river", "niri", "labwc", "Wayfire", "wlroots"]) {
@@ -221,6 +230,16 @@ mod tests {
         assert_eq!(stepped(130, 1, 2), 130);
         assert_eq!(stepped(130, -1, 2), 128);
         assert_eq!(stepped(101, -1, 2), 99);
+    }
+
+    #[test]
+    fn left_button() {
+        for desktop in ["KDE", "XFCE", "sway", "", "ubuntu:GNOME"] {
+            assert!(left_opens_menu(desktop), "{desktop}");
+        }
+        for desktop in ["X-Cinnamon", "MATE"] {
+            assert!(!left_opens_menu(desktop), "{desktop}");
+        }
     }
 
     #[test]

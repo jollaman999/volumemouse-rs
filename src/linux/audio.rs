@@ -48,6 +48,7 @@ pub struct Audio {
     /// balance.
     balance: HashMap<String, ChannelVolumes>,
     late: Late,
+    panel: Panel,
 }
 
 /// An output device or microphone as the server has it.
@@ -94,6 +95,7 @@ impl Audio {
             muted_by_zero: ZeroMutes::default(),
             balance: HashMap::new(),
             late: Late::default(),
+            panel: Panel::default(),
         };
         audio.connect();
         audio
@@ -139,7 +141,22 @@ impl Audio {
     pub fn step(&mut self, notches: i32, settings: &Settings) -> Option<Level> {
         let (device, now) = self.output()?;
         let to = logic::stepped(now.percent, notches, settings.step);
-        self.change(device, now, to, notches > 0, settings)
+        self.change(device, now, now, to, notches > 0, settings)
+    }
+
+    /// As [`Audio::step`], for a turn of the wheel. `on_panel` is whether
+    /// the panel may have changed the volume by the same turn, see [`Panel`].
+    pub fn wheel(&mut self, notches: i32, on_panel: bool, settings: &Settings) -> Option<Level> {
+        if !on_panel {
+            return self.step(notches, settings);
+        }
+        let (device, told) = self.output()?;
+        let name = device.name.clone();
+        let now = self.panel.before(&name, told, Instant::now());
+        let to = logic::stepped(now.percent, notches, settings.step);
+        let level = self.change(device, told, now, to, notches > 0, settings)?;
+        self.panel.turned(&name, level, Instant::now());
+        Some(level)
     }
 
     /// Sets the volume to `percent`. The mute and the maximum are as for
@@ -147,7 +164,7 @@ impl Audio {
     pub fn set(&mut self, percent: u32, settings: &Settings) -> Option<Level> {
         let (device, now) = self.output()?;
         let to = percent.min(100);
-        self.change(device, now, to, to > now.percent, settings)
+        self.change(device, now, now, to, to > now.percent, settings)
     }
 
     /// Mutes, or unmutes when muted.
@@ -157,11 +174,20 @@ impl Audio {
         self.put(&device, now, Level { muted: !now.muted, ..now })
     }
 
-    fn change(&mut self, device: Device, now: Level, to: u32, up: bool, settings: &Settings) -> Option<Level> {
+    /// Changes a device the server tells to be `told` from `now` to `to`.
+    fn change(
+        &mut self,
+        device: Device,
+        told: Level,
+        now: Level,
+        to: u32,
+        up: bool,
+        settings: &Settings,
+    ) -> Option<Level> {
         let to = wheel::capped(now.percent, to, settings.max_volume);
         let mute = Mute { on: now.muted, by_zero: self.muted_by_zero.has(&device.name) };
         let next = wheel::next_mute(mute, now.percent, to, up, settings.keep_mute);
-        let level = self.put(&device, now, Level { percent: to, muted: next.on })?;
+        let level = self.put(&device, told, Level { percent: to, muted: next.on })?;
         self.muted_by_zero.set(&device.name, next.by_zero);
         Some(level)
     }
@@ -182,12 +208,14 @@ impl Audio {
             server.mute_sink(&device.name, false)?;
         }
         self.late.wrote(&device.name, now, to, Instant::now());
+        self.panel.wrote(&device.name, to);
         Some(to)
     }
 
     /// Something changed. A mute someone took off is not of reaching 0 any
     /// more when it comes back.
     pub fn heard(&mut self) {
+        self.undo_panel();
         for name in self.muted_by_zero.ids().to_vec() {
             let Some(device) = self.server().and_then(|s| s.sink(&name)) else {
                 continue;
@@ -195,6 +223,24 @@ impl Audio {
             if !self.late.read(&name, device.level(), Instant::now()).muted {
                 self.muted_by_zero.set(&name, false);
             }
+        }
+    }
+
+    /// Takes back what the panel made of a turn of the wheel that this
+    /// program has used.
+    fn undo_panel(&mut self) {
+        // Not output(), which takes note of a mute that is about to go.
+        let device = self.server().and_then(|s| {
+            let name = s.defaults()?.0?;
+            s.sink(&name)
+        });
+        let Some(device) = device else {
+            return;
+        };
+        let now = Instant::now();
+        let told = self.late.read(&device.name, device.level(), now);
+        if let Some(to) = self.panel.heard(&device.name, told, now) {
+            self.put(&device, told, to);
         }
     }
 
@@ -257,6 +303,73 @@ impl Late {
             Some(now) if self.device == device && self.before.iter().any(|(level, _)| *level == told) => now,
             _ => told,
         }
+    }
+}
+
+/// Tells the changes a panel makes by the wheel from those of others. The
+/// grab keeps the wheel's buttons from the panel, but a mouse is told twice:
+/// Plasma goes by the scroll values, which no grab holds back, and its volume
+/// icon changes the volume by the same turn.
+#[derive(Default)]
+struct Panel {
+    device: String,
+    /// The last level known of the device.
+    known: Option<Level>,
+    /// The one before a change by others, and when that was heard of.
+    older: Option<(Level, Instant)>,
+    /// Until when a change by others is taken for the panel's.
+    until: Option<Instant>,
+}
+
+impl Panel {
+    /// How long before the turn is handled here the panel may have used it,
+    /// and how long after.
+    const BEFORE: Duration = Duration::from_millis(150);
+    const AFTER: Duration = Duration::from_millis(300);
+
+    fn is_after_turn(&self, at: Instant) -> bool {
+        self.until.is_some_and(|until| at < until)
+    }
+
+    /// The level a turn of the wheel starts from where the server tells
+    /// `told`.
+    fn before(&self, device: &str, told: Level, at: Instant) -> Level {
+        let Some(known) = self.known.filter(|_| self.device == device) else {
+            return told;
+        };
+        // A change not heard of yet is a moment old.
+        if told != known {
+            return known;
+        }
+        let older = self.older.filter(|(_, since)| at.duration_since(*since) < Self::BEFORE);
+        older.map_or(told, |(level, _)| level)
+    }
+
+    fn wrote(&mut self, device: &str, to: Level) {
+        if self.device != device {
+            *self = Self { device: device.to_string(), ..Self::default() };
+        }
+        (self.known, self.older) = (Some(to), None);
+    }
+
+    fn turned(&mut self, device: &str, to: Level, at: Instant) {
+        self.wrote(device, to);
+        self.until = Some(at + Self::AFTER);
+    }
+
+    /// Takes in the level of the default device. What to set it to again,
+    /// if the panel changed it.
+    fn heard(&mut self, device: &str, told: Level, at: Instant) -> Option<Level> {
+        let known = self.known.filter(|_| self.device == device);
+        if known == Some(told) {
+            return None;
+        }
+        if known.is_some() && self.is_after_turn(at) {
+            return known;
+        }
+        self.wrote(device, told);
+        self.older = known.map(|level| (level, at));
+        None
     }
 }
 
@@ -552,6 +665,33 @@ mod tests {
         // Nothing known, or the device has other channels by now.
         assert_eq!(scaled(&[0, 0], None, 60), [60, 60]);
         assert_eq!(scaled(&[0, 0], Some(&[40]), 60), [60, 60]);
+    }
+
+    #[test]
+    fn a_turn_the_panel_uses_too_counts_once() {
+        let level = |percent| Level { percent, muted: false };
+        let (mut panel, start) = (Panel::default(), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        // Nothing known yet.
+        assert_eq!(panel.before("a", level(40), at(0)), level(40));
+        assert_eq!(panel.heard("a", level(40), at(0)), None);
+        // The panel is first, not heard of yet, and then heard of.
+        assert_eq!(panel.before("a", level(45), at(1000)), level(40));
+        assert_eq!(panel.heard("a", level(45), at(1000)), None);
+        assert_eq!(panel.before("a", level(45), at(1020)), level(40));
+        panel.turned("a", level(42), at(1020));
+        // It is second.
+        assert_eq!(panel.heard("a", level(42), at(1030)), None);
+        assert_eq!(panel.heard("a", level(47), at(1040)), Some(level(42)));
+        assert_eq!(panel.before("a", level(47), at(1050)), level(42));
+        // A change by others much later stays, and is where a turn starts.
+        assert_eq!(panel.heard("a", level(70), at(2000)), None);
+        assert_eq!(panel.before("a", level(70), at(2500)), level(70));
+        // Another device.
+        panel.turned("a", level(72), at(2500));
+        assert_eq!(panel.before("b", level(30), at(2510)), level(30));
+        assert_eq!(panel.heard("b", level(30), at(2520)), None);
+        assert_eq!(panel.heard("b", level(35), at(2530)), None);
     }
 
     #[test]
