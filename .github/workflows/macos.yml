@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26]
+        os: [macos-15-intel, macos-26-intel]
     env:
       CARGO_TERM_COLOR: always
       RUSTFLAGS: -D warnings
