@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use zbus::blocking::connection::Builder;
+use zbus::blocking::fdo::DBusProxy;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::{Message, Type};
 use zbus::MatchRule;
@@ -23,6 +24,8 @@ use crate::ui::keys::Slot;
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
+const BUS: &str = "org.freedesktop.DBus";
+const OWNER_CHANGED: &str = "NameOwnerChanged";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const SESSION: &str = "org.freedesktop.portal.Session";
 /// The keys of a hotkey in what the desktop tells about it.
@@ -31,6 +34,12 @@ const KEYS: &str = "trigger_description";
 pub const APP_ID: &str = "volumemouse-rs";
 /// The portal is started when first asked, which takes a while.
 const PATIENCE: Duration = Duration::from_secs(15);
+/// The settings window says every half second that it waits for a key. It
+/// may be gone once it stops.
+const LENT: Duration = Duration::from_secs(2);
+/// How long a portal that went away has to come back by itself. Asking
+/// starts it then.
+const GONE: Duration = Duration::from_secs(3);
 
 const REPEAT_AFTER: Duration = Duration::from_millis(500);
 const REPEAT_EVERY: Duration = Duration::from_millis(40);
@@ -67,17 +76,8 @@ impl Hotkeys {
     /// portal to start.
     pub fn new(events: Sender<Event>) -> Option<Self> {
         let connection = Builder::session().ok()?.method_timeout(PATIENCE).build().ok()?;
-        // Names a program the desktop did not start itself. Without its
-        // .desktop file installed, or with an older portal, it stays without.
-        let none: HashMap<&str, Value> = HashMap::new();
-        let _ = connection.call_method(
-            Some(PORTAL),
-            PATH,
-            Some("org.freedesktop.host.portal.Registry"),
-            "Register",
-            &(APP_ID, none),
-        );
-        connection
+        register(&connection);
+        let version = connection
             .call_method(
                 Some(PORTAL),
                 PATH,
@@ -86,8 +86,18 @@ impl Hotkeys {
                 &(SHORTCUTS, "version"),
             )
             .ok()?;
-        let rule = MatchRule::builder().msg_type(Type::Signal).sender(PORTAL).ok()?.build();
-        let signals = MessageIterator::for_match_rule(rule, &connection, Some(64)).ok()?;
+        // One iterator for both rules, so that all comes in order.
+        let signals = MessageIterator::from(&connection);
+        let bus = DBusProxy::new(&connection).ok()?;
+        let signal = || MatchRule::builder().msg_type(Type::Signal);
+        bus.add_match_rule(signal().sender(PORTAL).ok()?.build()).ok()?;
+        let owner = signal()
+            .sender(BUS)
+            .and_then(|rule| rule.interface(BUS))
+            .and_then(|rule| rule.member(OWNER_CHANGED))
+            .and_then(|rule| rule.add_arg(PORTAL))
+            .ok()?;
+        bus.add_match_rule(owner.build()).ok()?;
         let (tell, told) = mpsc::channel();
         let bound = Arc::new(Mutex::new(Bound::default()));
         let worker = Worker {
@@ -98,7 +108,9 @@ impl Hotkeys {
             lang: Lang::En,
             step: Step::Idle,
             made: 0,
-            lent: false,
+            owner: sender(&version),
+            again: None,
+            lent: None,
             held: None,
         };
         let thread = |name: &str| std::thread::Builder::new().name(name.into());
@@ -106,7 +118,8 @@ impl Hotkeys {
         let heard = tell.clone();
         thread("portal")
             .spawn(move || {
-                for signal in signals.flatten() {
+                let signals = signals.flatten().filter(|m| m.message_type() == Type::Signal);
+                for signal in signals {
                     if heard.send(Told::Signal(signal)).is_err() {
                         return;
                     }
@@ -127,6 +140,7 @@ impl Hotkeys {
     }
 
     /// While `on`, hotkeys do nothing: the settings window waits for a key.
+    /// They work again [`LENT`] after it last said so.
     pub fn lend(&self, on: bool) {
         let _ = self.tell.send(Told::Lend(on));
     }
@@ -171,7 +185,13 @@ struct Worker {
     step: Step,
     /// How many requests were made, to name the next.
     made: u32,
-    lent: bool,
+    /// The connection of the portal that has the session. Empty when it went
+    /// away, as another does not know this program yet.
+    owner: String,
+    /// When to ask a portal that went away again.
+    again: Option<Instant>,
+    /// Until when the hotkeys do nothing.
+    lent: Option<Instant>,
     held: Option<Holding>,
 }
 
@@ -179,8 +199,9 @@ impl Worker {
     /// Until the program ends.
     fn run(mut self, told: &Receiver<Told>) {
         loop {
-            let next = match &self.held {
-                Some(h) => told.recv_timeout(h.again.saturating_duration_since(Instant::now())),
+            let repeat = self.held.as_ref().map(|h| h.again);
+            let next = match [repeat, self.again].into_iter().flatten().min() {
+                Some(at) => told.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None => told.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match next {
@@ -193,11 +214,14 @@ impl Worker {
                     }
                 }
                 Ok(Told::Lend(on)) => {
-                    self.lent = on;
+                    self.lent = on.then(|| Instant::now() + LENT);
                     self.held = None;
                 }
                 Ok(Told::Signal(signal)) => {
                     let _ = self.heard(&signal);
+                }
+                Err(RecvTimeoutError::Timeout) if self.again.is_some_and(|at| at <= Instant::now()) => {
+                    self.start_over(false);
                 }
                 Err(RecvTimeoutError::Timeout) => self.repeat(),
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -206,10 +230,11 @@ impl Worker {
     }
 
     /// Lets go of the hotkeys and asks for those wanted now; `had` is whether
-    /// any were wanted before. A session
-    /// takes hotkeys only once, so there is a new one each time.
+    /// the desktop may have any from before. A session takes hotkeys only
+    /// once, so there is a new one each time.
     fn start_over(&mut self, had: bool) {
         self.held = None;
+        self.again = None;
         match std::mem::replace(&mut self.step, Step::Idle) {
             Step::Idle => {}
             Step::Opening(request) => self.close(&request, REQUEST),
@@ -223,6 +248,9 @@ impl Worker {
         // With none wanted, there is only what the desktop has to forget.
         if !had && self.wanted.iter().all(Option::is_none) {
             return;
+        }
+        if self.owner.is_empty() {
+            register(&self.connection);
         }
         let token = self.token();
         let options = HashMap::from([
@@ -238,6 +266,9 @@ impl Worker {
             "CreateSession",
             &(options,),
         );
+        if let Ok(reply) = &reply {
+            self.owner = sender(reply);
+        }
         match self.asked(reply) {
             Some(request) => self.step = Step::Opening(request),
             None => self.refused(),
@@ -350,6 +381,12 @@ impl Worker {
                     self.note(bound(&self.wanted, &given.collect()));
                 }
             }
+            OWNER_CHANGED => {
+                let (name, old, new): (String, String, String) = body.deserialize()?;
+                if name == PORTAL {
+                    self.moved(turn(&self.owner, &old, &new));
+                }
+            }
             "Closed" if self.is_ours(path) => {
                 self.step = Step::Idle;
                 self.refused();
@@ -357,6 +394,23 @@ impl Worker {
             _ => {}
         }
         Ok(())
+    }
+
+    /// The session went with its portal, so there is nothing to close.
+    fn moved(&mut self, turn: Turn) {
+        if turn == Turn::Same {
+            return;
+        }
+        self.owner.clear();
+        self.held = None;
+        let had = matches!(std::mem::replace(&mut self.step, Step::Idle), Step::Bound { .. });
+        match turn {
+            Turn::New => self.start_over(false),
+            // Most often it is back in a moment, too soon to tell the user.
+            _ if had => self.again = Some(Instant::now() + GONE),
+            // It may have ended over what was asked: not again by itself.
+            _ => self.refused(),
+        }
     }
 
     fn is_ours(&self, path: &ObjectPath) -> bool {
@@ -422,7 +476,7 @@ impl Worker {
 
     fn pressed(&mut self, slot: Slot) {
         // Some desktops say it again while the key is held.
-        if self.lent || self.held.as_ref().is_some_and(|h| h.slot == slot) {
+        if is_lent(self.lent, Instant::now()) || self.held.as_ref().is_some_and(|h| h.slot == slot) {
             return;
         }
         let _ = self.events.send(Event::Hotkey(slot));
@@ -441,6 +495,49 @@ impl Worker {
         }
         self.held.take_if(|h| h.left == 0);
     }
+}
+
+/// Names this program to the portal, which does not know one the desktop did
+/// not start itself. It has to be the first call to a portal. Without its
+/// .desktop file installed, or with an older portal, it stays without.
+fn register(connection: &Connection) {
+    let none: HashMap<&str, Value> = HashMap::new();
+    let _ = connection.call_method(
+        Some(PORTAL),
+        PATH,
+        Some("org.freedesktop.host.portal.Registry"),
+        "Register",
+        &(APP_ID, none),
+    );
+}
+
+/// The connection a message came from.
+fn sender(message: &Message) -> String {
+    message.header().sender().map(|name| name.to_string()).unwrap_or_default()
+}
+
+/// What a new owner of the portal's name means for the session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Turn {
+    Same,
+    Gone,
+    New,
+}
+
+/// `known` has the session, or is empty. What the bus tells while a call
+/// waits is heard after its answer, so `known` may be the new one already.
+fn turn(known: &str, old: &str, new: &str) -> Turn {
+    if new.is_empty() {
+        if old == known { Turn::Gone } else { Turn::Same }
+    } else if new == known {
+        Turn::Same
+    } else {
+        Turn::New
+    }
+}
+
+fn is_lent(until: Option<Instant>, now: Instant) -> bool {
+    until.is_some_and(|until| now < until)
 }
 
 /// A hotkey's name at the desktop. The desktop keeps the keys the user
@@ -562,6 +659,28 @@ mod tests {
                 assert!(key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "{text}");
             }
         }
+    }
+
+    #[test]
+    fn lent_until_it_is_not_said_again() {
+        let now = Instant::now();
+        assert!(!is_lent(None, now));
+        assert!(is_lent(Some(now + LENT), now));
+        assert!(!is_lent(Some(now + LENT), now + LENT));
+    }
+
+    #[test]
+    fn portals_come_and_go() {
+        // It ends, and another starts.
+        assert_eq!(turn(":1.5", ":1.5", ""), Turn::Gone);
+        assert_eq!(turn("", "", ":1.9"), Turn::New);
+        // Another takes its place at once.
+        assert_eq!(turn(":1.5", ":1.5", ":1.9"), Turn::New);
+        // Heard late: the session is with the new one already.
+        assert_eq!(turn(":1.9", ":1.5", ""), Turn::Same);
+        assert_eq!(turn(":1.9", "", ":1.9"), Turn::Same);
+        // One that never had a session.
+        assert_eq!(turn("", ":1.9", ""), Turn::Same);
     }
 
     #[test]

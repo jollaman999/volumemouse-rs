@@ -293,8 +293,8 @@ impl State {
         spot.fit(OsdPlace::Bottom, shape, scale)
     }
 
-    /// Brings up the window, or changes the one that is up. It shows once
-    /// the compositor agrees to the size.
+    /// Brings up the window, or changes the one that is up. A new size shows
+    /// once the compositor agrees to it.
     fn open(&mut self, shape: Shape, size: i32, settings: Settings, content: Content) {
         let layout = Layout::new(shape, size);
         let mut s = match self.shown.take() {
@@ -332,14 +332,16 @@ impl State {
             }
         };
         (s.content, s.settings, s.next) = (content, settings, None);
-        (s.layout, s.size) = (layout, size);
-        (s.dragging, s.configured) = (false, false);
+        // The compositor may have nothing to say to another place alone.
+        s.configured &= same_size(&s.layout, &layout);
+        (s.layout, s.size, s.dragging) = (layout, size, false);
         let margin = layout.margin();
         s.layer.set_anchor(anchor(settings.osd_place));
         s.layer.set_margin(margin, margin, margin, margin);
         s.layer.set_size(layout.width as u32, layout.height as u32);
         s.layer.commit();
         self.shown = Some(s);
+        self.draw();
     }
 
     fn hide(&mut self) {
@@ -467,6 +469,12 @@ impl State {
 /// Whether both put a window of one shape at one place in one size.
 fn same_place(a: &Settings, b: &Settings) -> bool {
     (a.osd_place, a.osd_size) == (b.osd_place, b.osd_size)
+}
+
+/// Whether the compositor, having agreed to the size of one, need not be
+/// asked for the other.
+fn same_size(a: &Layout, b: &Layout) -> bool {
+    (a.width, a.height) == (b.width, b.height)
 }
 
 /// The edges the window keeps to; none is the middle. Wayland tells no
@@ -737,6 +745,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn only_another_size_is_agreed_anew() {
+        let of = |shape, size| Layout::new(shape, size);
+        assert!(same_size(&of(Shape::Horizontal, 100), &of(Shape::Horizontal, 100)));
+        assert!(!same_size(&of(Shape::Horizontal, 100), &of(Shape::Horizontal, 150)));
+        assert!(!same_size(&of(Shape::Horizontal, 100), &of(Shape::Vertical, 100)));
     }
 
     #[test]
