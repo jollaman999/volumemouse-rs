@@ -6,6 +6,7 @@ mod form;
 pub mod keys;
 mod update;
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -134,6 +135,7 @@ pub fn run(host: &dyn Host) -> Result<(), String> {
     let _ = crate::update::locate();
     let drawn = Drawn::new(host, language(host, &host.load()), false);
     let height = drawn.height();
+    let updates = RefCell::new(Updates::default());
     let mut result = Ok(());
     for renderer in RENDERERS {
         let options = eframe::NativeOptions {
@@ -148,6 +150,7 @@ pub fn run(host: &dyn Host) -> Result<(), String> {
             ..Default::default()
         };
         let drawn = drawn.clone();
+        let updates = &updates;
         result = eframe::run_native(
             &title(host),
             options,
@@ -155,7 +158,7 @@ pub fn run(host: &dyn Host) -> Result<(), String> {
                 prepare(&cc.egui_ctx, drawn.fonts.clone());
                 #[cfg(target_os = "linux")]
                 crate::linux::follow_theme(&cc.egui_ctx);
-                Ok(Box::new(Window::new(host, drawn, height)))
+                Ok(Box::new(Window::new(host, drawn, height, updates)))
             }),
         )
         .map_err(|e| e.to_string());
@@ -163,6 +166,7 @@ pub fn run(host: &dyn Host) -> Result<(), String> {
             break;
         }
     }
+    updates.borrow_mut().finish(host);
     result
 }
 
@@ -343,13 +347,20 @@ struct Window<'a> {
     fitted: Option<(Screen, f64)>,
     /// Where the window is, and since when.
     place: Option<(egui::Pos2, f64)>,
-    updates: Updates,
+    updates: &'a RefCell<Updates>,
     /// Whether the window is yet to look for a new version by itself.
     unasked: bool,
+    /// Takes the window off the screen.
+    hide: Option<Box<dyn Fn()>>,
 }
 
 impl<'a> Window<'a> {
-    fn new(host: &'a dyn Host, drawn: Drawn, height: f32) -> Self {
+    fn new(
+        host: &'a dyn Host,
+        drawn: Drawn,
+        height: f32,
+        updates: &'a RefCell<Updates>,
+    ) -> Self {
         let stored = (host.load(), host.starts_at_sign_in());
         let mut form = Form::new(text::of(drawn.shown), stored.0, stored.1);
         form.no_font.clone_from(&drawn.no_font);
@@ -364,8 +375,9 @@ impl<'a> Window<'a> {
             height,
             fitted: None,
             place: None,
-            updates: Updates::new(),
+            updates,
             unasked: true,
+            hide: None,
         }
     }
 
@@ -516,12 +528,13 @@ impl<'a> Window<'a> {
         if std::mem::take(&mut self.unasked) && self.stored.0.update_check {
             self.form.asked.get_or_insert(Ask::Check);
         }
+        let mut updates = self.updates.borrow_mut();
         if let Some(ask) = self.form.asked.take() {
-            self.updates.take(ask, self.host, ctx);
+            updates.take(ask, self.host, ctx);
         }
-        self.updates.hear(self.host);
-        if self.form.update != self.updates.state {
-            self.form.update = self.updates.state.clone();
+        updates.hear(self.host);
+        if self.form.update != updates.state {
+            self.form.update = updates.state.clone();
             ctx.request_repaint();
         }
     }
@@ -631,6 +644,15 @@ impl eframe::App for Window<'_> {
         }
     }
 
+    /// Also while the window is minimized or covered.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.hide.is_none() {
+            let window = frame.winit_window().cloned();
+            self.hide = window.map(|w| Box::new(move || w.set_visible(false)) as Box<dyn Fn()>);
+        }
+        self.follow_updates(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(screen) = Screen::of(self.host, &ctx, frame) {
@@ -645,8 +667,7 @@ impl eframe::App for Window<'_> {
         let changed = self.sync(now, pointer_down);
         self.speak(&ctx, now);
         self.lend(now);
-        self.follow_updates(&ctx);
-        if changed || self.form.waiting.is_some() {
+        if changed || self.form.waiting.is_some() || self.form.asked.is_some() {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after_secs(self.next_look(now) as f32);
@@ -657,6 +678,11 @@ impl eframe::App for Window<'_> {
         self.store();
         self.form.waiting = None;
         self.lend(0.0);
+        // Quit from the menu, macOS ends the process after this.
+        if cfg!(target_os = "macos") {
+            self.hide.iter().for_each(|hide| hide());
+            self.updates.borrow_mut().finish(self.host);
+        }
     }
 }
 
@@ -686,7 +712,7 @@ pub fn font_files(test: &str) -> (PathBuf, Vec<FontFile>) {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
 
     use super::update::State;
     use super::*;
@@ -705,6 +731,7 @@ mod tests {
         fonts: Vec<FontFile>,
         restarts: Cell<u32>,
         pages: RefCell<Vec<String>>,
+        updates: RefCell<Updates>,
     }
 
     impl Host for Fake {
@@ -752,7 +779,7 @@ mod tests {
     }
 
     fn window(host: &Fake) -> Window<'_> {
-        Window::new(host, Drawn::new(host, host.system_language(), false), 0.0)
+        Window::new(host, Drawn::new(host, host.system_language(), false), 0.0, &host.updates)
     }
 
     #[test]
@@ -1236,13 +1263,33 @@ mod tests {
         let ctx = egui::Context::default();
         w.follow_updates(&ctx);
         assert_eq!(w.form.update, State::Unknown);
-        w.updates.finish(State::Installed);
+        host.updates.borrow().tell(State::Installed);
         w.follow_updates(&ctx);
         w.follow_updates(&ctx);
         assert_eq!((w.form.update.clone(), host.restarts.get()), (State::Installed, 1));
         w.form.asked = Some(Ask::OpenPage);
         w.follow_updates(&ctx);
         assert_eq!(*host.pages.borrow(), [crate::update::RELEASES_PAGE]);
+    }
+
+    #[test]
+    fn an_update_goes_on_after_the_window_is_closed() {
+        let release = crate::update::release("99.0.0");
+        let failed = State::Failed(release, crate::update::Error::Busy);
+        // What was going on at the end, what came of it and the restarts.
+        for (state, done, restarts) in [
+            (State::Installing, Some(State::Installed), 1),
+            (State::Installing, Some(failed), 0),
+            (State::Checking, None, 0),
+            (State::Installed, None, 0),
+        ] {
+            let host = Fake::default();
+            let mut updates = host.updates.borrow_mut();
+            updates.state = state;
+            done.into_iter().for_each(|done| updates.tell(done));
+            updates.finish(&host);
+            assert_eq!(host.restarts.get(), restarts, "{:?}", updates.state);
+        }
     }
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> egui::Rect {

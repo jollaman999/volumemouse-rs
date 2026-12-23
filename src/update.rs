@@ -8,7 +8,7 @@
 //! wrong, the program stays as it was.
 
 use std::fmt;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -61,8 +61,8 @@ pub enum Error {
     Get(String, String),
     /// The file at the address is larger than any should be.
     TooLarge(String),
-    /// This version is no newer.
-    NotNewer(String),
+    /// This version was withdrawn.
+    Gone(String),
     /// SHA256SUMS has no line for the file.
     NoSum(String),
     /// The file is not the one SHA256SUMS is about.
@@ -90,7 +90,7 @@ impl fmt::Display for Error {
             Self::Status(url, status) => write!(f, "{} answered {status}", host(url)),
             Self::Get(url, e) => write!(f, "cannot download from {}: {e}", host(url)),
             Self::TooLarge(url) => write!(f, "the file from {} is too large", host(url)),
-            Self::NotNewer(version) => write!(f, "{version} is not newer than {VERSION}"),
+            Self::Gone(version) => write!(f, "{version} is no longer offered"),
             Self::NoSum(name) => write!(f, "{SUMS} does not list {name}"),
             Self::WrongSum(name) => write!(f, "the SHA-256 of {name} is not the one in {SUMS}"),
             Self::NoProgram(e) => write!(f, "cannot tell where this program is: {e}"),
@@ -120,10 +120,11 @@ pub fn check() -> Result<Option<Release>, Error> {
     }
 }
 
-/// Downloads the release and puts it in this program's place. Waits until
-/// that is done. What runs stays the old version until it is started anew.
+/// Downloads the release, or one that came after it, and puts it in this
+/// program's place. Waits until that is done. What runs stays the old version
+/// until it is started anew.
 pub fn install(release: &Release) -> Result<(), Error> {
-    put(release, &place()?, get)
+    put(release, &place()?, check, get)
 }
 
 /// Removes what an update left behind.
@@ -131,10 +132,7 @@ pub fn clean_old() {
     let Ok(place) = place() else {
         return;
     };
-    let left = work_folder(&place).is_some_and(|folder| folder.exists());
-    if left {
-        drop(Work::begin(&place));
-    }
+    clean(&place);
     #[cfg(windows)]
     std::thread::spawn(move || {
         // The old program may take a moment to end.
@@ -145,6 +143,12 @@ pub fn clean_old() {
             std::thread::sleep(Duration::from_secs(1));
         }
     });
+}
+
+fn clean(place: &Path) {
+    if work_paths(place).is_some_and(|(folder, lock)| folder.exists() || lock.exists()) {
+        drop(Work::begin(place));
+    }
 }
 
 /// Finds out where this program is. The first call has to come before any
@@ -310,17 +314,17 @@ fn has_sum(file: &[u8], sum: &str) -> bool {
     hex.eq_ignore_ascii_case(sum)
 }
 
-/// Puts the release at `place`, downloaded with `get`.
+/// Puts what `check` finds at `place`, downloaded with `get`: by then there
+/// may be a newer one than `release`, or another process put it there.
 fn put(
     release: &Release,
     place: &Path,
+    check: impl Fn() -> Result<Option<Release>, Error>,
     get: impl Fn(&str, Limit) -> Result<Vec<u8>, Error>,
 ) -> Result<(), Error> {
-    if !is_newer(&release.version, VERSION) {
-        return Err(Error::NotNewer(release.version.clone()));
-    }
     // First, so nothing is downloaded that cannot be put in place.
     let work = Work::begin(place)?;
+    let release = check()?.ok_or_else(|| Error::Gone(release.version.clone()))?;
     let sums = get(&release.sums_url, TEXT_LIMIT)?;
     let sums = String::from_utf8_lossy(&sums);
     let sum = sum_of(&sums, release.name).ok_or_else(|| Error::NoSum(release.name.into()))?;
@@ -335,36 +339,158 @@ fn put(
     replace(&work.folder, place, &file).map_err(|e| Error::Replace(place.into(), e.to_string()))
 }
 
-/// The folder an update is made ready in, on the same disk as the program.
-fn work_folder(place: &Path) -> Option<PathBuf> {
-    Some(place.parent()?.join(".volumemouse-rs-update"))
+/// The folder an update is made ready in, on the same disk as the program,
+/// and the file locked meanwhile.
+fn work_paths(place: &Path) -> Option<(PathBuf, PathBuf)> {
+    let parent = place.parent()?;
+    Some((parent.join(".volumemouse-rs-update"), parent.join(".volumemouse-rs-update.lock")))
 }
 
 /// An update in the making, one at a time for all processes.
 struct Work {
     folder: PathBuf,
-    /// Let go of by the system if the process ends.
-    lock: Option<File>,
+    /// Let go of once the folder is gone.
+    _lock: Lock,
 }
 
 impl Work {
     fn begin(place: &Path) -> Result<Self, Error> {
         let failed = |e: io::Error| Error::Replace(place.into(), e.to_string());
-        let folder = work_folder(place).ok_or(Error::NoProgram(place.display().to_string()))?;
-        fs::create_dir_all(&folder).map_err(failed)?;
-        let lock = File::create(folder.join("lock")).map_err(failed)?;
-        match lock.try_lock() {
-            Err(TryLockError::WouldBlock) => Err(Error::Busy),
-            _ => Ok(Self { folder, lock: Some(lock) }),
+        let paths = work_paths(place).ok_or(Error::NoProgram(place.display().to_string()))?;
+        let (folder, lock) = paths;
+        let lock = Lock::take(lock).map_err(failed)?.ok_or(Error::Busy)?;
+        // What an update that was cut short left.
+        match fs::symlink_metadata(&folder) {
+            Ok(found) if !is_own_folder(&found) => {
+                return Err(failed(not_ours(&folder)));
+            }
+            Ok(_) => fs::remove_dir_all(&folder).map_err(failed)?,
+            Err(_) => {}
         }
+        // Fails if somebody put something there since.
+        create_own_folder(&folder).map_err(failed)?;
+        Ok(Self { folder, _lock: lock })
     }
 }
 
 impl Drop for Work {
     fn drop(&mut self) {
-        // Windows keeps a folder with an open file.
-        self.lock = None;
         let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// The program may be in a folder others can write to.
+fn not_ours(path: &Path) -> io::Error {
+    io::Error::other(format!("{} may be another user's", path.display()))
+}
+
+/// Whether it is a folder, not a link to one, that nobody else can change.
+#[cfg(unix)]
+fn is_own_folder(found: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    found.is_dir() && found.uid() == user() && found.mode() & 0o022 == 0
+}
+
+#[cfg(windows)]
+fn is_own_folder(found: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    found.is_dir() && found.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+}
+
+#[cfg(unix)]
+fn create_own_folder(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+#[cfg(windows)]
+fn create_own_folder(path: &Path) -> io::Result<()> {
+    fs::create_dir(path)
+}
+
+#[cfg(unix)]
+fn user() -> u32 {
+    unsafe extern "C" {
+        safe fn geteuid() -> u32;
+    }
+    geteuid()
+}
+
+/// A file only one process has at a time. The system lets go of it if the
+/// process ends.
+struct Lock {
+    #[cfg_attr(windows, allow(dead_code))]
+    path: PathBuf,
+    _file: File,
+}
+
+impl Lock {
+    /// None if another process has it.
+    fn take(path: PathBuf) -> io::Result<Option<Self>> {
+        Ok(hold(&path)?.map(|file| Self { path, _file: file }))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Lock {
+    /// Before it is let go of, so that it is never one of the next process.
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Creates the file, or opens this user's own, and locks it.
+#[cfg(unix)]
+fn hold(path: &Path) -> io::Result<Option<File>> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let is_gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+    // Again when the one before removes it meanwhile.
+    for _ in 0..100 {
+        let new = File::options().write(true).create_new(true).mode(0o600).open(path);
+        let file = match new {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                match fs::symlink_metadata(path) {
+                    Ok(found) if !found.is_file() || found.uid() != user() => {
+                        return Err(not_ours(path));
+                    }
+                    Err(e) if !is_gone(&e) => return Err(e),
+                    _ => {}
+                }
+                match File::options().write(true).open(path) {
+                    Err(e) if is_gone(&e) => continue,
+                    file => file?,
+                }
+            }
+            new => new?,
+        };
+        if let Err(fs::TryLockError::WouldBlock) = file.try_lock() {
+            return Ok(None);
+        }
+        let own = file.metadata()?;
+        let same = |found: fs::Metadata| (found.dev(), found.ino()) == (own.dev(), own.ino());
+        if fs::symlink_metadata(path).is_ok_and(same) {
+            return Ok(Some(file));
+        }
+    }
+    Ok(None)
+}
+
+/// Creates the file for as long as it is open, None if another process has
+/// it.
+#[cfg(windows)]
+fn hold(path: &Path) -> io::Result<Option<File>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let flags = FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT;
+    let mut options = File::options();
+    options.write(true).create(true).share_mode(0).custom_flags(flags.0);
+    match options.open(path) {
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) => Ok(None),
+        file => file.map(Some),
     }
 }
 
@@ -415,8 +541,6 @@ fn is_removed(file: &Path) -> bool {
 fn replace(folder: &Path, place: &Path, file: &[u8]) -> io::Result<()> {
     let (zip, new) = (folder.join("new.zip"), folder.join("new"));
     write(&zip, file)?;
-    // What an update that was cut short left.
-    let _ = fs::remove_dir_all(&new);
     let mut ditto = std::process::Command::new("/usr/bin/ditto");
     let status = ditto.args(["-x", "-k"]).args([&zip, &new]).status()?;
     if !status.success() {
@@ -448,7 +572,7 @@ fn exchange(new: &Path, place: &Path) -> io::Result<()> {
 }
 
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = File::create(path)?;
+    let mut file = File::create_new(path)?;
     file.write_all(bytes)?;
     // On the disk before it takes the program's place.
     file.sync_all()
@@ -608,6 +732,7 @@ pub fn release(version: &str) -> Release {
 mod tests {
     use std::cell::RefCell;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
     use super::*;
 
@@ -714,27 +839,35 @@ mod tests {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         let good = format!("{NEW_SUM}  {LINUX}\n");
         let asked = RefCell::new(Vec::new());
-        let put = |version: &str, sums: &str, file: Result<&str, Error>| {
+        let put = |found: Result<Option<&str>, Error>, sums: &str, file: Result<&str, Error>| {
             asked.borrow_mut().clear();
-            let done = put(&release(version), &program, |url, _| {
-                asked.borrow_mut().push(url.to_string());
-                let file = if url.ends_with("sums") { Ok(sums) } else { file.clone() };
-                file.map(|f| f.as_bytes().to_vec())
-            });
+            let done = put(
+                &release("98.0.0"),
+                &program,
+                || found.clone().map(|v| v.map(release)),
+                |url, _| {
+                    asked.borrow_mut().push(url.to_string());
+                    let file = if url.ends_with("sums") { Ok(sums) } else { file.clone() };
+                    file.map(|f| f.as_bytes().to_vec())
+                },
+            );
             (done, fs::read_to_string(&program).unwrap(), asked.borrow().len())
         };
         let kept = |e: Error, downloads| (Err(e), "old".to_string(), downloads);
         let offline = Error::Get("https://host/file".into(), "offline".into());
 
-        assert_eq!(put(VERSION, &good, Ok("new")), kept(Error::NotNewer(VERSION.into()), 0));
-        assert_eq!(put("0.0.1", &good, Ok("new")), kept(Error::NotNewer("0.0.1".into()), 0));
-        assert_eq!(put("99.0.0", "", Ok("new")), kept(Error::NoSum(LINUX.into()), 1));
-        assert_eq!(put("99.0.0", &good, Ok("New")), kept(Error::WrongSum(LINUX.into()), 2));
-        assert_eq!(put("99.0.0", &good, Err(offline.clone())), kept(offline, 2));
-        assert_eq!(put("99.0.0", &good, Ok("new")), (Ok(()), "new".to_string(), 2));
+        assert_eq!(put(Ok(None), &good, Ok("new")), kept(Error::Gone("98.0.0".into()), 0));
+        assert_eq!(put(Err(offline.clone()), &good, Ok("new")), kept(offline.clone(), 0));
+        assert_eq!(put(Ok(Some("99.0.0")), "", Ok("new")), kept(Error::NoSum(LINUX.into()), 1));
+        assert_eq!(
+            put(Ok(Some("99.0.0")), &good, Ok("New")),
+            kept(Error::WrongSum(LINUX.into()), 2)
+        );
+        assert_eq!(put(Ok(Some("99.0.0")), &good, Err(offline.clone())), kept(offline, 2));
+        assert_eq!(put(Ok(Some("99.0.0")), &good, Ok("new")), (Ok(()), "new".to_string(), 2));
         assert_eq!(fs::metadata(&program).unwrap().permissions().mode() & 0o777, 0o755);
         // There already: not downloaded again.
-        assert_eq!(put("99.0.0", &good, Ok("new")), (Ok(()), "new".to_string(), 1));
+        assert_eq!(put(Ok(Some("99.0.0")), &good, Ok("new")), (Ok(()), "new".to_string(), 1));
         assert_eq!(names(&folder), ["volumemouse-rs"]);
         fs::remove_dir_all(folder).unwrap();
     }
@@ -748,12 +881,99 @@ mod tests {
         drop(first);
         assert_eq!(names(&folder), ["volumemouse-rs"]);
         // One that was cut short holds nothing up.
-        let left = work_folder(&program).unwrap();
+        let (left, lock) = work_paths(&program).unwrap();
         fs::create_dir(&left).unwrap();
         fs::write(left.join("new"), "half").unwrap();
-        fs::write(left.join("lock"), "").unwrap();
-        drop(Work::begin(&program).unwrap());
+        fs::write(lock, "").unwrap();
+        let work = Work::begin(&program).unwrap();
+        assert!(names(&work.folder).is_empty());
+        drop(work);
         assert_eq!(names(&folder), ["volumemouse-rs"]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_update_that_ends_leaves_the_next_one_alone() {
+        let (folder, program) = installed("turns");
+        let (inside, done) = (AtomicBool::new(false), AtomicU32::new(0));
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..500 {
+                        let work = match Work::begin(&program) {
+                            Err(Error::Busy) => continue,
+                            work => work.unwrap(),
+                        };
+                        assert!(!inside.swap(true, Relaxed));
+                        fs::write(work.folder.join("new"), "new").unwrap();
+                        std::thread::yield_now();
+                        assert!(work.folder.join("new").exists());
+                        inside.store(false, Relaxed);
+                        drop(work);
+                        done.fetch_add(1, Relaxed);
+                    }
+                });
+            }
+        });
+        assert!(done.into_inner() > 1);
+        assert_eq!(names(&folder), ["volumemouse-rs"]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_another_user_may_have_put_there_is_left_alone() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (parent, _) = installed("others");
+        let good = format!("{NEW_SUM}  {LINUX}\n");
+        let get = |url: &str, _: Limit| {
+            Ok(if url.ends_with("sums") { good.clone().into_bytes() } else { b"new".to_vec() })
+        };
+        let cases: [(&str, fn(&Path, &Path, &Path)); 4] = [
+            ("folder is a link", |folder, _, mine| symlink(mine, folder).unwrap()),
+            ("folder is open to all", |folder, _, _| {
+                fs::create_dir(folder).unwrap();
+                fs::set_permissions(folder, fs::Permissions::from_mode(0o777)).unwrap();
+                fs::write(folder.join("new"), "theirs").unwrap();
+            }),
+            ("lock is a link", |_, lock, mine| symlink(mine.join("file"), lock).unwrap()),
+            ("lock is a link to nothing", |_, lock, mine| {
+                symlink(mine.join("none"), lock).unwrap()
+            }),
+        ];
+        for (case, prepare) in cases {
+            let (bin, mine) = (parent.join(case), parent.join(format!("{case}, mine")));
+            fs::create_dir(&bin).unwrap();
+            fs::create_dir(&mine).unwrap();
+            fs::write(mine.join("file"), "mine").unwrap();
+            let program = bin.join("volumemouse-rs");
+            fs::write(&program, "old").unwrap();
+            let (folder, lock) = work_paths(&program).unwrap();
+            prepare(&folder, &lock, &mine);
+            let before = names(&bin);
+
+            clean(&program);
+            let done = put(&release("99.0.0"), &program, || Ok(Some(release("99.0.0"))), get);
+            assert!(matches!(done, Err(Error::Replace(..))), "{case}: {done:?}");
+            assert_eq!(fs::read_to_string(&program).unwrap(), "old", "{case}");
+            assert_eq!(names(&bin), before, "{case}");
+            assert_eq!(names(&mine), ["file"], "{case}");
+            assert_eq!(fs::read_to_string(mine.join("file")).unwrap(), "mine", "{case}");
+            if case.contains("open to all") {
+                assert_eq!(fs::read_to_string(folder.join("new")).unwrap(), "theirs");
+            }
+        }
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_is_closed_to_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let (folder, program) = installed("closed");
+        let work = Work::begin(&program).unwrap();
+        assert_eq!(fs::metadata(&work.folder).unwrap().permissions().mode() & 0o777, 0o700);
+        drop(work);
         fs::remove_dir_all(folder).unwrap();
     }
 

@@ -77,9 +77,19 @@ test: linux-image
 	mkdir -p $(LINUX_OUT)
 	$(IN_LINUX_DOCKER) cargo test $(CARGO_FLAGS)
 
+sums: SHELL := /bin/bash
 sums:
+	rm -f $(DIST)/SHA256SUMS
 	cd $(DIST) && ls $(RELEASE_FILES) >/dev/null
-	! grep -l VOLUMEMOUSE_LATEST $(addprefix $(DIST)/,$(RELEASE_FILES))
+	cd $(DIST) && for file in $(RELEASE_FILES); do \
+		case $$file in \
+			*.zip) read="unzip -p" ;; \
+			*.tar.gz) read="tar -xzOf" ;; \
+			*) read=cat ;; \
+		esac; \
+		found=$$(set -o pipefail; $$read $$file | { grep -c VOLUMEMOUSE_LATEST || true; }) || exit 1; \
+		if [ "$$found" != 0 ]; then echo "$$file is a build with the feature dev" >&2; exit 1; fi; \
+	done
 	cd $(DIST) && sha256sum $(RELEASE_FILES) > SHA256SUMS
 
 .PHONY: image

@@ -33,6 +33,8 @@ thread_local! {
     static WATCH: OnceCell<Watch> = const { OnceCell::new() };
     static UPDATE: RefCell<Update<Release>> = const { RefCell::new(Update::None) };
     static RESTARTING: Cell<bool> = const { Cell::new(false) };
+    /// The settings window put a new version in place while this one did too.
+    static REPLACED: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn start() {
@@ -73,7 +75,11 @@ pub fn hear(mtm: MainThreadMarker) {
             Said::Event(Event::Installed(_)) => {
                 // It is of the old version.
                 settings::close_window();
-                restart();
+                start_anew();
+            }
+            Said::Event(Event::Failed(_)) if REPLACED.take() => {
+                UPDATE.with_borrow_mut(Update::failed);
+                start_anew();
             }
             Said::Event(Event::Failed(e)) => failed(mtm, &e.to_string()),
             Said::Started(Ok(())) => NSApplication::sharedApplication(mtm).terminate(None),
@@ -93,8 +99,18 @@ fn failed(mtm: MainThreadMarker, why: &str) {
     }
 }
 
-/// Starts the program anew from its bundle and ends this one.
+/// The settings window put a new version in place: starts it, once this
+/// program is done with putting one there itself.
 pub fn restart() {
+    if matches!(update(), Update::Installing(_)) {
+        REPLACED.set(true);
+    } else {
+        start_anew();
+    }
+}
+
+/// Starts the program anew from its bundle and ends this one.
+fn start_anew() {
     if RESTARTING.replace(true) {
         return;
     }

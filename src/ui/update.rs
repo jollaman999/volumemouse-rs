@@ -66,11 +66,13 @@ pub struct Updates {
     done: (Sender<State>, Receiver<State>),
 }
 
-impl Updates {
-    pub fn new() -> Self {
+impl Default for Updates {
+    fn default() -> Self {
         Self { state: State::Unknown, done: channel() }
     }
+}
 
+impl Updates {
     /// Does what was asked for.
     pub fn take(&mut self, ask: Ask, host: &dyn Host, ctx: &egui::Context) {
         match ask {
@@ -104,19 +106,33 @@ impl Updates {
     }
 
     #[cfg(test)]
-    pub fn finish(&self, state: State) {
+    pub fn tell(&self, state: State) {
         let _ = self.done.0.send(state);
+    }
+
+    /// Waits for a version that is being put in place, for the running
+    /// program to start anew from it though the window is closed.
+    pub fn finish(&mut self, host: &dyn Host) {
+        if self.state == State::Installing
+            && let Ok(state) = self.done.1.recv()
+        {
+            self.done_with(state, host);
+        }
     }
 
     /// Takes in what is done. The running program then starts anew from the
     /// file put in place.
     pub fn hear(&mut self, host: &dyn Host) {
         while let Ok(state) = self.done.1.try_recv() {
-            if state == State::Installed {
-                host.restart_running();
-            }
-            self.state = state;
+            self.done_with(state, host);
         }
+    }
+
+    fn done_with(&mut self, state: State, host: &dyn Host) {
+        if state == State::Installed {
+            host.restart_running();
+        }
+        self.state = state;
     }
 }
 

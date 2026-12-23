@@ -43,17 +43,20 @@ struct State<R> {
     /// The settings window installed one while this did too.
     replaced: bool,
     notice: Option<Notice>,
+    /// The version found is still to be told of.
+    untold: bool,
 }
 
 impl<R: Clone> State<R> {
-    const NEW: Self = Self { found: None, installing: false, failed: false, replaced: false, notice: None };
+    const NEW: Self = Self { found: None, installing: false, failed: false, replaced: false, notice: None, untold: false };
 
     /// Returns whether to show a notification.
     fn found(&mut self, release: R, tell: bool) -> bool {
+        self.found = Some(release);
         if self.installing {
+            self.untold |= tell;
             return false;
         }
-        self.found = Some(release);
         self.failed = false;
         if tell {
             self.notice = Some(Notice::Install);
@@ -140,7 +143,12 @@ impl Updates {
     fn failed(&mut self, tray: &Tray, text: &Text, why: &str) -> bool {
         let tell = self.state.failed();
         if tell {
-            tray.notify(text.update_failed, &format!("{why}\n{}", text.open_downloads), true);
+            let mut body = format!("{why}\n");
+            let untold = std::mem::take(&mut self.state.untold);
+            if let Some(release) = self.state.found.as_ref().filter(|_| untold) {
+                body += &format!("{} ({})\n", text.update_found, release.version);
+            }
+            tray.notify(text.update_failed, &(body + text.open_downloads), true);
         }
         tell
     }
@@ -203,7 +211,8 @@ mod tests {
         assert!(!s.found("3", true));
         assert!(s.failed());
         assert_eq!((s.failed, s.notice), (true, Some(Notice::OpenDownloads)));
-        assert_eq!(s.install(), Some("2"));
+        assert!(s.untold);
+        assert_eq!(s.install(), Some("3"));
         assert!(!s.failed);
     }
 

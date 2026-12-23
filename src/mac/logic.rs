@@ -204,9 +204,10 @@ pub enum Update<R> {
 
 impl<R: Clone> Update<R> {
     pub fn found(&mut self, release: R) {
-        if !matches!(self, Self::Installing(_)) {
-            *self = Self::Ready(release);
-        }
+        *self = match self {
+            Self::Installing(_) => Self::Installing(release),
+            _ => Self::Ready(release),
+        };
     }
 
     /// The version to install now, None while that goes on already.
@@ -498,9 +499,9 @@ mod tests {
         assert_eq!(u.begin(), Some("0.3.2"));
         assert_eq!(u.begin(), None);
         u.found("0.3.3");
-        assert_eq!(u, Update::Installing("0.3.2"));
+        assert_eq!(u, Update::Installing("0.3.3"));
         u.failed();
-        assert_eq!(u.begin(), Some("0.3.2"));
+        assert_eq!(u.begin(), Some("0.3.3"));
     }
 
     #[test]
