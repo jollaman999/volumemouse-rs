@@ -16,6 +16,7 @@ mod osd;
 mod panel;
 mod portal;
 mod settings;
+mod theme;
 mod tray;
 mod wayland;
 mod x11;
@@ -24,6 +25,7 @@ use std::sync::mpsc::Sender;
 
 pub use app::run;
 pub use settings::window as open_settings;
+pub use theme::follow as follow_theme;
 
 use crate::config::Settings;
 use crate::lang::{self, Lang};

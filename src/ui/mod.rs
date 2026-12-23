@@ -131,6 +131,8 @@ pub fn run(host: &dyn Host) -> Result<(), String> {
             options,
             Box::new(move |cc| {
                 prepare(&cc.egui_ctx, drawn.fonts.clone());
+                #[cfg(target_os = "linux")]
+                crate::linux::follow_theme(&cc.egui_ctx);
                 Ok(Box::new(Window::new(host, drawn, height)))
             }),
         )

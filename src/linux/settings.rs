@@ -30,7 +30,7 @@ const NAME: &str = "volumemouse-rs";
 const ANSWER: Duration = Duration::from_secs(1);
 
 /// The user's folder for configuration.
-fn config_dir() -> Option<PathBuf> {
+pub fn config_dir() -> Option<PathBuf> {
     folder("XDG_CONFIG_HOME").or_else(|| Some(folder("HOME")?.join(".config")))
 }
 
