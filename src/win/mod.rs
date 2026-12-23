@@ -23,8 +23,8 @@ use windows::Win32::UI::Input::{
     RIDEV_INPUTSINK, RIM_TYPEMOUSE, RegisterRawInputDevices,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MB_ICONERROR,
-    MB_OK, MSG, MessageBoxW, PostQuitMessage, RI_MOUSE_WHEEL, RegisterClassW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageTime, GetMessageW,
+    MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage, RI_MOUSE_WHEEL, RegisterClassW,
     RegisterWindowMessageW, TranslateMessage, WM_APP, WM_DESTROY, WM_INPUT, WM_LBUTTONUP,
     WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -33,7 +33,7 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
 use crate::text::{self, Text};
-use crate::wheel::Accum;
+use crate::wheel::{self, Accum};
 
 /// The text in the Windows display language.
 pub fn text() -> &'static Text {
@@ -48,6 +48,7 @@ const USAGE_PAGE_GENERIC: u16 = 0x01;
 const USAGE_MOUSE: u16 = 0x02;
 
 struct App {
+    hwnd: HWND,
     accum: Accum,
     audio: Option<audio::Audio>,
     settings: settings::Settings,
@@ -125,8 +126,9 @@ fn start() -> Result<()> {
         RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32)?;
 
         let app = App {
+            hwnd,
             accum: Accum::default(),
-            audio: audio::Audio::new().ok(),
+            audio: audio::Audio::new(hwnd).ok(),
             settings: settings::Settings::load(),
             tray: tray::Tray::new(hwnd, WM_TRAY),
             osd: osd::Osd::new(instance)?,
@@ -154,6 +156,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             LRESULT(0)
         }
+        audio::WM_VOLUME => {
+            let level = audio::Level {
+                percent: wheel::percent(f32::from_bits(wp.0 as u32)),
+                muted: lp.0 != 0,
+            };
+            with_app(|app| app.audio.as_ref().map(|a| a.heard(level, message_time())));
+            LRESULT(0)
+        }
         WM_SETTINGCHANGE => {
             // A theme change may turn the taskbar light or dark.
             with_app(|app| app.tray.refresh());
@@ -172,6 +182,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
     }
+}
+
+/// When the message now handled was posted, in milliseconds.
+fn message_time() -> u32 {
+    unsafe { GetMessageTime() as u32 }
 }
 
 /// The wheel turn in a WM_INPUT, positive away from the user; None for
@@ -207,11 +222,13 @@ impl App {
             return;
         }
         let notches = self.accum.feed(delta);
-        if notches == 0 {
+        if notches == 0 && place.is_none() {
             return;
         }
         let settings::Settings { step, keep_mute, .. } = self.settings;
-        let Some(level) = self.change(|audio| audio.step(notches, step, keep_mute)) else {
+        let (taskbar, time) = (place.is_some(), message_time());
+        let level = self.change(|audio| audio.step(notches, step, keep_mute, taskbar, time));
+        let Some(level) = level.filter(|_| notches != 0) else {
             return;
         };
         match place {
@@ -225,7 +242,7 @@ impl App {
     /// Runs `f` on the audio device, None when there is none or it fails.
     fn change(&mut self, f: impl FnOnce(&audio::Audio) -> Result<audio::Level>) -> Option<audio::Level> {
         if self.audio.is_none() {
-            self.audio = audio::Audio::new().ok();
+            self.audio = audio::Audio::new(self.hwnd).ok();
         }
         f(self.audio.as_ref()?).ok()
     }

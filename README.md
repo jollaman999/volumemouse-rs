@@ -63,9 +63,12 @@ Traditional Chinese Windows); any other language gets English.
 ## Limits
 
 - Raw Input cannot swallow the wheel, so the taskbar still gets it too. Where
-  the taskbar itself reacts to the wheel, both happen. On Windows 11
-  that is the case over Windows' own speaker icon: a notch counts twice there,
-  and going up unmutes even with "Keep muted" on.
+  the taskbar itself reacts to the wheel, both happen.
+- Over its own speaker icon Windows 11 changes the volume for the same notch.
+  The program puts that back at once, so a notch counts once and the mute stays,
+  though the sound may come through for a moment. For half a second after each
+  notch over the taskbar, it also puts back changes made by volume keys or other
+  programs.
 - While a window of an elevated program (such as Task Manager) is in front,
   Windows delivers no mouse input to a program that is not elevated, so
   nothing happens until another window is in front.

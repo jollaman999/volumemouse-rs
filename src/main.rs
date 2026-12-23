@@ -6,6 +6,7 @@
 
 mod icon;
 mod text;
+mod watch;
 mod wheel;
 #[cfg(windows)]
 mod win;
