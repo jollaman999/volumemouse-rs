@@ -5,7 +5,7 @@
 <p align="center">English | <a href="README.ko.md">한국어</a> | <a href="README.ja.md">日本語</a> | <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
-  <img src="docs/demo.gif" alt="The wheel over the taskbar turns the volume up and down in a small bar above it; the bar is clicked and dragged to set the volume, and its speaker is clicked to mute and unmute" width="520" />
+  <img src="docs/demo.gif" alt="The wheel over the taskbar turns the volume up and down in a small bar above it; the bar is dragged to set the volume, and its speaker is clicked to mute and unmute; in the settings, the bar is made a vertical one, then only a number" width="640" />
 </p>
 
 Turn the wheel with the cursor over the taskbar (on any monitor) and the

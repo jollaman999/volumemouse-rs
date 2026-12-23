@@ -5,7 +5,7 @@
 <p align="center"><a href="README.md">English</a> | 한국어 | <a href="README.ja.md">日本語</a> | <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
-  <img src="docs/demo.gif" alt="작업 표시줄 위의 휠로 볼륨을 올리고 내리면 그 위에 작은 막대가 나오고, 막대를 클릭하고 드래그해 볼륨을 정하고 스피커를 클릭해 음소거를 켜고 끕니다" width="520" />
+  <img src="docs/demo.gif" alt="작업 표시줄 위의 휠로 볼륨을 올리고 내리면 그 위에 작은 막대가 나오고, 막대를 드래그해 볼륨을 정하고 스피커를 클릭해 음소거를 켜고 끕니다. 설정에서 모양을 세로 막대와 숫자로 바꿉니다" width="640" />
 </p>
 
 커서를 작업 표시줄 위(어느 모니터든)에 두고 휠을 굴리면 시스템 볼륨이 오르내립니다.
