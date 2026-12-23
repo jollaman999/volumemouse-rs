@@ -1,6 +1,6 @@
 <h1 align="center">volumemouse-rs</h1>
 
-<p align="center">无需全局鼠标钩子，在 Windows 任务栏上滚动鼠标滚轮即可调节音量。</p>
+<p align="center">在 Windows 任务栏、Linux 桌面的面板或 macOS 菜单栏上滚动鼠标滚轮即可调节音量。</p>
 
 <p align="center"><a href="README.md">English</a> | <a href="README.ko.md">한국어</a> | <a href="README.ja.md">日本語</a> | 简体中文</p>
 
@@ -10,70 +10,141 @@
 
 将光标放在任务栏（任意显示器）上滚动滚轮，系统音量就会升高或降低。在其他位置滚动滚轮不受影响。
 
+| 系统 | 需要安装 | 滚轮生效的位置 |
+| --- | --- | --- |
+| Windows 10、11（x86-64） | `volumemouse-rs.exe` | 任务栏 |
+| 使用 GNOME 50 或 51 的 Linux | GNOME Shell 扩展 | 顶栏 |
+| 使用 KDE Plasma、XFCE、Cinnamon、MATE 等桌面的 Linux（x86-64） | `volumemouse-rs` | X11 上为面板，Wayland 上为本程序的图标 |
+| macOS 15 或更高版本 | `volumemouse-rs.app` | 菜单栏 |
+
 ## 小巧轻量
 
-- 只有一个约 320 KB 的 `volumemouse-rs.exe`。无需安装，也无需额外的运行库：
-  它只使用 Windows 自带的 DLL。
-- 不轮询：没有任何事情发生时，连计时器都不运行。它只等待鼠标输入和菜单操作，
-  不在其他程序的输入路径中插入任何东西。
-- 不创建任何文件：设置保存为注册表值。
+- 在 Windows 上只有一个约 7 MB 的 `volumemouse-rs.exe`，其中大部分是设置窗口。无需安装，
+  也无需额外的运行库：它只使用 Windows 自带的 DLL。
+- 设置窗口是独立的进程，关闭后即结束，平时不占用内存。
+- 在 Windows 上不创建任何文件：设置保存为注册表值。
 
-## 为什么不用钩子
+## 不让钩子拖慢其他程序
 
-这类工具通常会安装低级鼠标钩子（`WH_MOUSE_LL`）。这样一来，Windows 会在每个程序的每个鼠标事件上
-调用该钩子并等待它完成，因此每次光标移动、点击和 `SendInput` 调用都会因此变慢。远程控制和 KVM
-软件这类频繁移动光标或注入输入的程序会明显变慢。
+这类工具通常会在运行期间一直挂着低级鼠标钩子（`WH_MOUSE_LL`）。这样一来，Windows 会在每个程序的每个
+鼠标事件上调用该钩子并等待它完成，因此每次光标移动、点击和 `SendInput` 调用都会因此变慢。远程控制和
+KVM 软件这类频繁移动光标或注入输入的程序会明显变慢。
 
 volumemouse-rs 改用 Raw Input（带 `RIDEV_INPUTSINK` 的 `RegisterRawInputDevices`）读取鼠标。
-Windows 只是把事件的副本发给 volumemouse-rs，并不等待它。收到滚轮事件时，它会查看光标下的窗口
-（`WindowFromPoint`）；如果是任务栏（`Shell_TrayWnd` 或 `Shell_SecondaryTrayWnd`），就通过
-Core Audio（`IAudioEndpointVolume`）调节默认输出设备的主音量。
+Windows 只是把事件的副本发给 volumemouse-rs，并不等待它。收到滚轮事件时，它会查看光标下的窗口；
+如果是任务栏，就通过 Core Audio 调节默认输出设备的主音量。
 
-它不安装钩子、不注入 DLL、不运行脚本，也不修改其他进程。
+有一个例外：在 Windows 11 自带的扬声器图标上滚动时，Windows 自己也会调整音量，一格会被算两次，静音也会
+被取消。因此，只有当光标位于该图标上或紧挨着它时，volumemouse-rs 才会安装钩子，不让这一格传给
+Windows；光标离开后就移除钩子。
+
+它不注入 DLL、不运行脚本，也不修改其他进程。
 
 ## 使用方法
 
-运行 `volumemouse-rs.exe`，通知区域会出现一个扬声器图标。点击图标打开菜单：
+### Windows
+
+运行 `volumemouse-rs.exe`，通知区域会出现一个扬声器图标。点击图标打开菜单，用鼠标中键点击可静音或取消静音：
 
 - **版本**：显示版本号，点击后打开本页面
 - **音量步长**：滚轮每格 1、2（默认）、5 或 10 个百分点
-- **显示调整后的音量**：音量变化后，在光标附近短暂显示一个小音量条；持续滚动滚轮时它保持在原位。
-  点击或拖动音量条可设置音量，点击扬声器可静音或取消静音。光标停在上面时它不会消失，在上面滚动滚轮也能调节
+- **显示调整后的音量**：音量变化后，在光标附近短暂显示一个小音量条。点击或拖动音量条可设置音量，
+  点击扬声器可静音或取消静音。光标停在上面时它不会消失，在上面滚动滚轮也能调节
 - **保持静音**：默认开启，自己设置的静音在调高音量时保持不变。关闭后，调高音量会取消静音。
   无论哪种设置，音量降到 0 时都会静音，从 0 调高时会取消静音
+- **输出设备**：选择播放声音的设备
+- **设置**：打开设置窗口
 - **登录时启动**：在 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 中添加或删除本程序
 - **退出**
 
-设置保存在 `HKCU\Software\volumemouse-rs`。菜单语言跟随
-Windows 显示语言，为英语、韩语、日语或简体中文（繁体中文 Windows 也显示简体中文）之一，其他语言显示英语。
+### 设置窗口
+
+- **常规**：音量步长可设为 1 到 20 个百分点，还可设置 volumemouse-rs 不会超过的最大音量
+- **音量窗口**：可选水平条、垂直条、仅数字或关闭，并设置位置、大小、颜色和显示时间
+- **快捷键**：增大音量、减小音量、静音、麦克风静音、下一个输出设备。初始时均未设置。点击输入框，按下 Ctrl、Alt、Shift、
+  Win 的任意组合加一个按键即可设置（例如 Ctrl+Alt+Up），F 键也可单独使用。被其他程序占用的
+  快捷键显示为红色，该程序释放后立即生效。Windows 把单独的 F12 留给调试器使用，但 F12 与 Ctrl、Alt 或
+  Shift 组合可以使用
+
+更改立即生效。在 Windows 上，设置保存在 `HKCU\Software\volumemouse-rs`。界面语言跟随系统，
+也可以在“常规”中选择：英语、韩语、日语、简体中文、繁体中文、德语、法语或西班牙语。
+
+### GNOME
+
+```sh
+gnome-extensions install --force volumemouse@jollaman999.github.io.shell-extension.zip
+```
+
+注销并重新登录，然后启用：
+
+```sh
+gnome-extensions enable volumemouse@jollaman999.github.io
+```
+
+顶栏上的扬声器图标提供相同的菜单和设置。
+
+### 其他 Linux 桌面
+
+```sh
+tar xf volumemouse-rs-linux-x86_64.tar.gz
+cd volumemouse-rs-linux-x86_64
+install -Dm755 volumemouse-rs ~/.local/bin/volumemouse-rs
+install -Dm644 volumemouse-rs.desktop -t ~/.local/share/applications
+install -Dm644 volumemouse-rs.png -t ~/.local/share/icons/hicolor/256x256/apps
+```
+
+从应用程序菜单启动 volumemouse-rs。需要 glibc 2.31 或更高版本，以及 PulseAudio 或 PipeWire。面板上的扬声器
+图标提供相同的菜单和设置，设置保存在 `~/.config/volumemouse-rs`。在 GNOME 上请使用扩展。
+
+### macOS
+
+解压 `volumemouse-rs-mac.zip`，把 `volumemouse-rs.app` 移到“应用程序”文件夹并打开。该应用未经 Apple
+公证，因此 macOS 首次会阻止它：请打开“系统设置”>“隐私与安全性”，点击“仍要打开”并输入管理员密码。
+
+菜单栏上的扬声器图标提供相同的菜单和设置。应用不需要任何权限，设置保存在应用的偏好设置中。
 
 ## 限制
 
-- Raw Input 无法拦截滚轮，因此任务栏仍会收到滚轮事件。在任务栏本身会响应滚轮的位置，两者都会发生。
-- 在 Windows 11 自带的扬声器图标上，Windows 也会因同一格滚动而调整音量。本程序会立即将其还原，
-  因此一格只算一次，静音也会保持，但可能会短暂出声。在任务栏上滚动后的半秒内，
-  音量键或其他程序所做的更改也会被还原。
+Windows：
+
+- 光标刚落到 Windows 自带的扬声器图标上的瞬间（约 0.5 毫秒内）滚动的一格仍会传给 Windows。
+  这一格会使音量变化 2 个百分点，并取消静音。
 - 当以管理员身份运行的程序（如任务管理器）的窗口位于前台时，Windows 不会把鼠标输入发给非管理员程序，
   因此在其他窗口来到前台之前不会有任何反应。
+- Windows 没有公开的方法来切换输出设备。volumemouse-rs 使用 Windows 设置所用的接口，
+  Windows 更新可能会改变它。
+
+其他 Linux 桌面：
+
+- 在 X11 上，面板上的滚轮不再传给面板本身，因此无法在那里用滚轮切换工作区或窗口。
+- 在 Wayland 上，程序看不到面板上的滚轮，只在 volumemouse-rs 自己的图标上生效。
+- 在 Wayland 上，快捷键需要桌面向程序提供支持，例如 KDE Plasma，桌面会请您确认。
+
+GNOME：
+
+- 如果 GNOME 处理音量键较慢，期间滚动的一格可能会丢失。
 
 ## 杀毒软件
 
 Microsoft Defender 等杀毒软件可能会把 `volumemouse-rs.exe` 报为木马并删除。这是误报：本程序
-不安装钩子、不注入任何东西、也不运行脚本；源代码就在本仓库，每个版本都在 `SHA256SUMS` 中列出
-文件的 SHA-256。要继续使用，请打开 Windows 安全中心 > 病毒和威胁防护 > 保护历史记录，选中该项，
-然后选择操作 > 在设备上允许，或者自行构建。
+不注入任何东西，也不运行脚本，只在 Windows 的扬声器图标处使用鼠标钩子（[原因](#不让钩子拖慢其他程序)）。
+源代码就在本仓库，每个版本都在 `SHA256SUMS` 中列出文件的 SHA-256。要继续使用，请打开 Windows 安全中心 >
+病毒和威胁防护 > 保护历史记录，选中该项，然后选择操作 > 在设备上允许，或者自行构建。
 
 ## 构建
 
 Windows 程序在 Linux 上通过装有 Rust 和 mingw-w64 工具链的容器交叉编译：
 
 ```sh
+make image     # 只需一次：容器镜像
 make windows   # dist/volumemouse-rs.exe
+make linux     # dist/volumemouse-rs-linux-x86_64.tar.gz
 make test      # 单元测试
+make -C gnome all   # GNOME 扩展的测试和压缩包，需要 gjs、glib-compile-schemas 和 zip
 make lock      # 更新 Cargo.lock
 ```
 
-用 `IMAGE` 指定容器镜像（`make windows IMAGE=...`）。构建时会运行 `x86_64-w64-mingw32-windres`
+用 `IMAGE` 可以换用其他容器镜像（`make windows IMAGE=...`）。构建时会运行 `x86_64-w64-mingw32-windres`
 （或 `WINDRES`）来嵌入图标、清单和版本信息。
 
 ## 许可证
