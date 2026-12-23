@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
+use eframe::egui::{Rect, pos2};
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
@@ -25,7 +26,7 @@ use objc2_foundation::{
     NSNotificationSuspensionBehavior, NSObject, NSString,
 };
 
-use super::{ID, hotkeys, keys, logic, menu};
+use super::{ID, bar, hotkeys, keys, logic, menu};
 use crate::config::{Settings, Value};
 use crate::hotkey::Hotkey;
 use crate::lang::{self, Lang};
@@ -468,6 +469,13 @@ impl Host for Mac {
 
     fn open_page(&self, url: &str) {
         menu::open_page(url);
+    }
+
+    fn room(&self, monitor: Rect) -> Option<Rect> {
+        let at = (monitor.min.x.into(), monitor.min.y.into());
+        let (room, scale) = bar::room(MainThreadMarker::new()?, at)?;
+        let pixels = |x: i32, y: i32| pos2(x as f32, y as f32) * scale as f32;
+        Some(Rect::from_min_max(pixels(room.left, room.top), pixels(room.right, room.bottom)))
     }
 
     fn flush(&self) {

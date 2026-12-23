@@ -94,6 +94,18 @@ pub fn main(mtm: MainThreadMarker) -> Option<Spot> {
     Some(Spot { bar, bar_monitor: main.frame, cursor, work })
 }
 
+/// What the menu bar and the Dock leave of the screen whose top left is at
+/// `at`, that in the screen's pixels, and how many of them make a point.
+pub fn room(mtm: MainThreadMarker, at: (f64, f64)) -> Option<(Rect, f64)> {
+    let height = main_height(mtm);
+    NSScreen::screens(mtm).iter().find_map(|s| {
+        let (frame, scale) = (flipped(s.frame(), height), s.backingScaleFactor());
+        let near = |points: i32, pixels: f64| (f64::from(points) * scale - pixels).abs() <= scale;
+        (near(frame.left, at.0) && near(frame.top, at.1))
+            .then(|| (flipped(s.visibleFrame(), height), scale))
+    })
+}
+
 /// The windows on the screen at the menu bar's level. Their level and
 /// place, unlike their name, can be read without a permission.
 fn menu_bars() -> Vec<Rect> {
