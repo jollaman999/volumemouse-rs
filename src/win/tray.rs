@@ -15,6 +15,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use super::settings;
 use super::text;
+use crate::config;
 use crate::icon;
 
 /// What a menu choice asks for.
@@ -102,7 +103,7 @@ impl Tray {
 
 /// Shows the menu at the cursor and waits for a choice. Runs a modal loop
 /// that dispatches messages, so callers must hold no borrow of the app.
-pub fn menu(hwnd: HWND, now: settings::Settings, starts: bool) -> Option<Choice> {
+pub fn menu(hwnd: HWND, now: config::Settings, starts: bool) -> Option<Choice> {
     let t = text();
     let check = |on: bool| if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
     unsafe {
@@ -111,7 +112,7 @@ pub fn menu(hwnd: HWND, now: settings::Settings, starts: bool) -> Option<Choice>
         let _ = AppendMenuW(menu, MF_STRING, ID_VERSION as usize, &HSTRING::from(version));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let steps = CreatePopupMenu().ok()?;
-        for s in settings::STEPS {
+        for s in config::STEPS {
             let _ = AppendMenuW(
                 steps,
                 MF_STRING | check(s == now.step),
@@ -120,7 +121,12 @@ pub fn menu(hwnd: HWND, now: settings::Settings, starts: bool) -> Option<Choice>
             );
         }
         let _ = AppendMenuW(menu, MF_POPUP, steps.0 as usize, &HSTRING::from(t.step));
-        let _ = AppendMenuW(menu, MF_STRING | check(now.osd), ID_OSD as usize, &HSTRING::from(t.osd));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | check(now.osd_style != config::OsdStyle::Off),
+            ID_OSD as usize,
+            &HSTRING::from(t.osd),
+        );
         let _ = AppendMenuW(
             menu,
             MF_STRING | check(now.keep_mute),
@@ -138,7 +144,7 @@ pub fn menu(hwnd: HWND, now: settings::Settings, starts: bool) -> Option<Choice>
             ID_KEEP_MUTE => Some(Choice::ToggleKeepMute),
             ID_START => Some(Choice::ToggleStart),
             ID_EXIT => Some(Choice::Exit),
-            id if id > ID_STEP && settings::STEPS.contains(&(id - ID_STEP)) => {
+            id if id > ID_STEP && config::STEPS.contains(&(id - ID_STEP)) => {
                 Some(Choice::Step(id - ID_STEP))
             }
             _ => None,

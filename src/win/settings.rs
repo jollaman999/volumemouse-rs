@@ -8,40 +8,29 @@ use windows::Win32::System::Registry::{
     REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
     RegDeleteKeyValueW, RegGetValueW, RegSetValueExW,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
+
+use crate::config::{Settings, Value};
 
 const KEY: PCWSTR = w!("Software\\volumemouse-rs");
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("volumemouse-rs");
 
-/// The steps the menu offers, in percent.
-pub const STEPS: [u32; 4] = [1, 2, 5, 10];
-const DEFAULT_STEP: u32 = 2;
-
-#[derive(Clone, Copy)]
-pub struct Settings {
-    /// Percent per wheel notch.
-    pub step: u32,
-    /// Whether to show the volume after a change.
-    pub osd: bool,
-    /// Whether raising the volume leaves the user's mute on.
-    pub keep_mute: bool,
+pub fn load() -> Settings {
+    Settings::read(
+        |name| read_dword(KEY, PCWSTR(HSTRING::from(name).as_ptr())),
+        |name| read_string(KEY, PCWSTR(HSTRING::from(name).as_ptr())),
+    )
 }
 
-impl Settings {
-    pub fn load() -> Self {
-        let step = read_dword(KEY, w!("Step"))
-            .filter(|s| STEPS.contains(s))
-            .unwrap_or(DEFAULT_STEP);
-        let osd = read_dword(KEY, w!("Osd")).is_none_or(|v| v != 0);
-        let keep_mute = read_dword(KEY, w!("KeepMute")).is_none_or(|v| v != 0);
-        Self { step, osd, keep_mute }
-    }
-
-    pub fn save(&self) {
-        write(KEY, w!("Step"), REG_DWORD, &self.step.to_le_bytes());
-        write(KEY, w!("Osd"), REG_DWORD, &u32::from(self.osd).to_le_bytes());
-        write(KEY, w!("KeepMute"), REG_DWORD, &u32::from(self.keep_mute).to_le_bytes());
+pub fn save(settings: &Settings) {
+    for (name, value) in settings.values() {
+        let name = HSTRING::from(name);
+        let name = PCWSTR(name.as_ptr());
+        match value {
+            Value::Number(v) => write(KEY, name, REG_DWORD, &v.to_le_bytes()),
+            Value::Text(t) => write_string(KEY, name, &t),
+        }
     }
 }
 
@@ -50,32 +39,13 @@ pub fn starts_at_sign_in() -> bool {
     let Some(exe) = exe_command() else {
         return false;
     };
-    let mut buf = [0u16; 1024];
-    let mut size = (buf.len() * 2) as u32;
-    let r = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            RUN_KEY,
-            RUN_VALUE,
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr().cast()),
-            Some(&mut size),
-        )
-    };
-    if r != ERROR_SUCCESS {
-        return false;
-    }
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    String::from_utf16_lossy(&buf[..len]).eq_ignore_ascii_case(&exe)
+    read_string(RUN_KEY, RUN_VALUE).is_some_and(|v| v.eq_ignore_ascii_case(&exe))
 }
 
 pub fn set_start_at_sign_in(on: bool) {
     if on {
         if let Some(exe) = exe_command() {
-            let wide: Vec<u16> = exe.encode_utf16().chain([0]).collect();
-            let bytes: Vec<u8> = wide.iter().flat_map(|c| c.to_le_bytes()).collect();
-            write(RUN_KEY, RUN_VALUE, REG_SZ, &bytes);
+            write_string(RUN_KEY, RUN_VALUE, &exe);
         }
     } else {
         unsafe {
@@ -106,6 +76,30 @@ fn read_dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {
         )
     };
     (r == ERROR_SUCCESS).then_some(v)
+}
+
+/// None when missing, not text or longer than any value kept here.
+fn read_string(key: PCWSTR, name: PCWSTR) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            name,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    (r == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&buf[..len]))
+}
+
+fn write_string(key: PCWSTR, name: PCWSTR, text: &str) {
+    let bytes: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    write(key, name, REG_SZ, &bytes);
 }
 
 /// Writes a value, making the key when missing. A failure is dropped: the

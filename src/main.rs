@@ -4,7 +4,10 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod config;
+mod hotkey;
 mod icon;
+#[allow(dead_code)]
 mod text;
 mod watch;
 mod wheel;
