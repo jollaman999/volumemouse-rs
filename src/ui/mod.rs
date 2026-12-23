@@ -107,6 +107,7 @@ const ICON_RGB: [u8; 3] = [0x00, 0x78, 0xd4];
 
 /// The window's title, by which a second start finds the first window. In
 /// the language the window is in.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn title(host: &dyn Host) -> String {
     title_in(Drawn::new(host, language(host, &host.load()), false).shown)
 }
