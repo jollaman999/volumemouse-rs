@@ -77,11 +77,12 @@ Click it for the menu, or click it with the middle button to mute:
 - **Volume window**: a horizontal bar, a vertical bar, only the number, or
   nothing; its position, size, color and how long it stays
 - **Hotkeys**: volume up, volume down, mute, mute the microphone, and the next
-  output device. None is set at first. Click a field and press any mix of
-  Ctrl, Alt, Shift and Win with a key, such as Ctrl+Alt+Up; an F key also
-  works alone. One that another program uses is shown in red, and works as
-  soon as that program lets go of it. Windows keeps F12
-  alone for debuggers, but F12 with Ctrl, Alt or Shift works
+  output device. None is set at first. Click a field and press a key with
+  Ctrl, Alt or Win, such as Ctrl+Alt+Up. Shift can be added, but is not
+  enough by itself; only an F key works alone or with just Shift. One that
+  another program uses is shown in red, and works within a few seconds after
+  that program lets go of it. Windows keeps F12 alone for debuggers, but F12
+  with Ctrl, Alt or Shift works
 
 Changes apply at once. On Windows the settings are kept in
 `HKCU\Software\volumemouse-rs`. The language follows the system, or is
@@ -100,7 +101,9 @@ Log out and in again, then turn it on:
 gnome-extensions enable volumemouse@jollaman999.github.io
 ```
 
-Its speaker icon in the top bar has the same menu and settings.
+Its speaker icon in the top bar has the same menu and settings, but without
+**Start at sign-in** and **Exit**: turn the extension on or off instead. While
+it is on, it starts when you sign in.
 
 ### Other Linux desktops
 

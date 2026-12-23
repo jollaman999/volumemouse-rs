@@ -345,7 +345,7 @@ impl App {
                         Some(level) => format!("{}%", level.percent),
                         None => t.cannot_mute.to_string(),
                     };
-                    self.message(format!("{}: {state}", t.microphone));
+                    self.message(t.pair(t.microphone, state));
                 }
             }
             Slot::Output => {

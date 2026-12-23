@@ -171,7 +171,7 @@ export class Osd {
         this.#open('microphone');
         const {icon, label} = this.#parts;
         icon.gicon = muted ? this.#icons.microphoneMuted : this.#icons.microphone;
-        label.text = text(this._settings).microphone;
+        label.text = text(this.#settings).microphone;
         for (const part of [icon, label])
             part.set_style(`color: ${muted ? TEXT_MUTED : TEXT_COLOR};`);
         this.#restart();

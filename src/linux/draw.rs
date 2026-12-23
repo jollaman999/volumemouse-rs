@@ -10,7 +10,7 @@ use eframe::egui::{Color32, FontFamily, FontId};
 
 use crate::icon;
 use crate::osd_layout::{Content, Layout, Rect, Shape};
-use crate::ui::FontFile;
+use crate::ui::{self, FontFile};
 
 /// 0xRRGGBB.
 const BACKGROUND: u32 = 0x202020;
@@ -111,7 +111,7 @@ impl Painter {
     /// `place` fonts. False when none is left.
     fn read_next(&mut self, place: usize) -> bool {
         while let Some(FontFile { path, index }) = self.unread.pop() {
-            let Ok(bytes) = std::fs::read(&path) else {
+            let Some(bytes) = std::fs::read(&path).ok().filter(|b| ui::readable(b, index)) else {
                 continue;
             };
             let name = path.to_string_lossy().into_owned();
@@ -312,6 +312,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_broken_font_file_is_passed_over() {
+        let (folder, files) = ui::font_files("osd");
+        let painter = Painter::new(&files);
+        let without = Painter::new(&files[..files.len() - 1]);
+        std::fs::remove_dir_all(folder).unwrap();
+        let first = |p: &Painter| p.definitions.families[&FontFamily::Proportional][0].clone();
+        assert_eq!(first(&painter), files.last().unwrap().path.to_string_lossy());
+        assert_eq!(painter.definitions.font_data[&first(&painter)].index, 0);
+        assert_eq!(without.definitions, FontDefinitions::default());
     }
 
     #[test]

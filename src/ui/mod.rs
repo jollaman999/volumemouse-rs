@@ -197,7 +197,7 @@ impl Drawn {
     /// others. False without one that has its letters.
     fn add(&mut self, host: &dyn Host, lang: Lang, place: usize) -> bool {
         let found = host.fonts(lang).into_iter().find_map(|file| {
-            let data = Arc::new(centered(std::fs::read(&file.path).ok()?, file.index));
+            let data = Arc::new(centered(std::fs::read(&file.path).ok()?, file.index)?);
             let mut alone = egui::FontDefinitions::empty();
             insert(&mut alone, lang, data.clone(), 0);
             has(&alone, lang).then_some(data)
@@ -230,20 +230,32 @@ fn has(fonts: &egui::FontDefinitions, lang: Lang) -> bool {
 }
 
 /// Font `index` of a file, drawn in the middle of its lines: egui puts all
-/// of the space between lines below the text.
-fn centered(file: Vec<u8>, index: u32) -> egui::FontData {
-    let y_offset_factor = line_gap(&file, index).unwrap_or(0.0) / 2.0;
+/// of the space between lines below the text. None unless it is
+/// [`readable`].
+fn centered(file: Vec<u8>, index: u32) -> Option<egui::FontData> {
+    let y_offset_factor = line_gap(&file, index)? / 2.0;
     let tweak = egui::FontTweak { y_offset_factor, ..Default::default() };
-    egui::FontData { index, ..egui::FontData::from_owned(file) }.tweak(tweak)
+    Some(egui::FontData { index, ..egui::FontData::from_owned(file) }.tweak(tweak))
+}
+
+/// Whether the file has a font `index` and is whole. egui panics at a font
+/// it cannot read, which ends the program.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn readable(file: &[u8], index: u32) -> bool {
+    line_gap(file, index).is_some()
 }
 
 /// The space font `index` of a file asks for between lines, in parts of its
-/// size. Only a collection has fonts past 0.
+/// size. Only a collection has fonts past 0. None for what egui cannot read
+/// and for a file cut short.
 fn line_gap(file: &[u8], index: u32) -> Option<f32> {
     let u16_at = |at: usize| Some(u16::from_be_bytes(*file.get(at..)?.first_chunk()?));
     let u32_at = |at: usize| Some(u32::from_be_bytes(*file.get(at..)?.first_chunk()?) as usize);
     let font = if file.starts_with(b"ttcf") {
-        if index as usize >= u32_at(8)? {
+        let count = u32_at(8)?;
+        file.get(12..12 + 4 * count)?;
+        // Later minor versions list their fonts elsewhere.
+        if u16_at(6)? != 0 || index as usize >= count {
             return None;
         }
         u32_at(12 + 4 * index as usize)?
@@ -252,12 +264,21 @@ fn line_gap(file: &[u8], index: u32) -> Option<f32> {
     } else {
         return None;
     };
-    let table = |tag: &[u8]| {
-        let mut records = (0..usize::from(u16_at(font + 4)?)).map(|i| font + 12 + 16 * i);
-        u32_at(records.find(|&at| file.get(at..at + 4) == Some(tag))? + 8)
-    };
-    let em = u16_at(table(b"head")? + 18)?;
-    let gap = u16_at(table(b"hhea")? + 8)?.cast_signed();
+    if !matches!(file.get(font..font + 4)?, b"\0\x01\0\0" | b"OTTO" | b"true") {
+        return None;
+    }
+    let (mut head, mut hhea) = (None, None);
+    for at in (0..usize::from(u16_at(font + 4)?)).map(|i| font + 12 + 16 * i) {
+        let (start, length) = (u32_at(at + 8)?, u32_at(at + 12)?);
+        file.get(start..start + length)?;
+        match &file[at..at + 4] {
+            b"head" => head = Some(start),
+            b"hhea" => hhea = Some(start),
+            _ => {}
+        }
+    }
+    let em = u16_at(head? + 18)?;
+    let gap = u16_at(hhea? + 8)?.cast_signed();
     (em > 0).then(|| f32::from(gap) / f32::from(em))
 }
 
@@ -609,6 +630,30 @@ impl eframe::App for Window<'_> {
     }
 }
 
+/// Font files that cannot be used, and last one that can, in a folder of
+/// their own to be removed.
+#[cfg(test)]
+pub fn font_files(test: &str) -> (PathBuf, Vec<FontFile>) {
+    let folder = std::env::temp_dir().join(format!("volumemouse-rs-{test}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let whole = egui::FontDefinitions::default().font_data["Ubuntu-Light"].bytes().to_vec();
+    let file = |name: &str, bytes: &[u8], index| {
+        let path = folder.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        FontFile { path, index }
+    };
+    let files = vec![
+        file("empty.ttf", b"", 0),
+        file("text.ttf", b"This is no font, though long enough to be one.", 0),
+        file("header.ttf", &whole[..100], 0),
+        file("half.ttf", &whole[..whole.len() / 2], 0),
+        file("end.ttf", &whole[..whole.len() - 4], 0),
+        file("whole.ttf", &whole, 1),
+        file("whole.ttf", &whole, 0),
+    ];
+    (folder, files)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
@@ -626,6 +671,7 @@ mod tests {
         lent: RefCell<Vec<bool>>,
         missing: Cell<[bool; 5]>,
         held: Cell<bool>,
+        fonts: Vec<FontFile>,
     }
 
     impl Host for Fake {
@@ -633,7 +679,8 @@ mod tests {
             Lang::Ko
         }
         fn fonts(&self, _: Lang) -> Vec<FontFile> {
-            vec![FontFile { path: "/nowhere/font.ttf".into(), index: 0 }]
+            let nowhere = FontFile { path: "/nowhere/font.ttf".into(), index: 0 };
+            std::iter::once(nowhere).chain(self.fonts.clone()).collect()
         }
         fn load(&self) -> Settings {
             self.settings.get().unwrap_or_default()
@@ -910,11 +957,11 @@ mod tests {
     /// its file.
     fn font_file(at: usize, em: u16, gap: i16) -> Vec<u8> {
         let mut f = vec![0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0];
-        for (tag, offset) in [(b"head", 44), (b"hhea", 64)] {
+        for (tag, offset, length) in [(b"head", 44, 20_u32), (b"hhea", 64, 10)] {
             f.extend(tag);
             f.extend([0; 4]);
             f.extend(((at + offset) as u32).to_be_bytes());
-            f.extend([0; 4]);
+            f.extend(length.to_be_bytes());
         }
         f.extend([0; 18]);
         f.extend(em.to_be_bytes());
@@ -945,10 +992,42 @@ mod tests {
 
     #[test]
     fn each_font_is_moved_by_half_its_own_gap() {
-        for (index, shift) in [(0, 0.25), (1, 0.125), (2, 0.0)] {
-            let font = centered(collection(), index);
+        for (index, shift) in [(0, 0.25), (1, 0.125)] {
+            let font = centered(collection(), index).unwrap();
             assert_eq!((font.index, font.tweak.y_offset_factor), (index, shift));
         }
+        assert_eq!(centered(collection(), 2), None);
+    }
+
+    #[test]
+    fn a_broken_font_file_is_passed_over() {
+        let (folder, files) = font_files("window");
+        let first = |fonts: &[FontFile]| {
+            let host = Fake { fonts: fonts.to_vec(), ..Default::default() };
+            let fonts = Drawn::new(&host, Lang::De, false).fonts;
+            let data = fonts.font_data.get("system-de").map(|data| (data.bytes().len(), data.index));
+            (fonts.families[&egui::FontFamily::Proportional][0] == "system-de", data)
+        };
+        let whole = std::fs::metadata(&files.last().unwrap().path).unwrap().len() as usize;
+        let used = (first(&files), first(&files[..files.len() - 1]));
+        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(used, ((true, Some((whole, 0))), (false, None)));
+    }
+
+    #[test]
+    fn what_egui_cannot_read_is_told() {
+        let font = font_file(0, 1000, 500);
+        assert!(readable(&font, 0));
+        assert!(!readable(&font, 1));
+        assert!(!readable(&[&b"wOFF"[..], &font[4..]].concat(), 0));
+        assert_eq!([0, 1, 2].map(|i| readable(&collection(), i)), [true, true, false]);
+        let mut later = collection();
+        later[7] = 1;
+        assert!(!readable(&later, 0));
+        // More fonts listed than the file has room for.
+        let mut long = collection();
+        long[10] = 1;
+        assert!(!readable(&long, 0));
     }
 
     #[test]
@@ -1051,9 +1130,9 @@ mod tests {
         };
         assert_eq!(choose(Some(Lang::De)), ("Beenden", vec![]));
         assert_eq!(host.load().language, Some(Lang::De));
-        assert_eq!(choose(Some(Lang::Ja)), ("Exit", vec![Lang::Ja]));
+        assert_eq!(choose(Some(Lang::Ja)), (text::of(Lang::En).exit, vec![Lang::Ja]));
         assert_eq!(choose(Some(Lang::Es)), ("Salir", vec![]));
-        assert_eq!(choose(None), ("Exit", vec![Lang::Ko]));
+        assert_eq!(choose(None), (text::of(Lang::En).exit, vec![Lang::Ko]));
         assert_eq!(title(&host), "설정 - volumemouse-rs");
     }
 

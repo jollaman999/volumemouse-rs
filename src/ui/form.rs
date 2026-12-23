@@ -67,7 +67,7 @@ impl Form {
     pub fn warning(&self) -> Option<String> {
         let t = self.text;
         match self.refused {
-            Some(Refused::UsedBy(slot, hotkey)) => Some(format!("{}: {hotkey}", slot.name(t))),
+            Some(Refused::UsedBy(slot, hotkey)) => Some(t.pair(slot.name(t), hotkey)),
             Some(Refused::Taken) => Some(t.hotkey_taken.to_string()),
             None if !self.works => Some(t.no_hotkeys.to_string()),
             None => self.missing.contains(&true).then(|| t.hotkey_taken.to_string()),

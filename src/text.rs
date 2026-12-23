@@ -1,5 +1,7 @@
 //! The words the user sees, in each [`Lang`]. Pure data, tested on any OS.
 
+use std::fmt::Display;
+
 use crate::lang::Lang;
 
 pub struct Text {
@@ -55,6 +57,15 @@ pub struct Text {
     /// Shown where the desktop gives programs no hotkeys.
     pub no_hotkeys: &'static str,
     pub defaults: &'static str,
+    /// Between a name and what it is.
+    pub colon: &'static str,
+}
+
+impl Text {
+    /// "name: value" as the language writes it.
+    pub fn pair(&self, name: &str, value: impl Display) -> String {
+        format!("{name}{}{value}", self.colon)
+    }
 }
 
 const EN: Text = Text {
@@ -62,8 +73,8 @@ const EN: Text = Text {
     step: "Volume step",
     osd: "Show the volume",
     keep_mute: "Keep muted",
-    start: "Start at sign-in",
-    exit: "Exit",
+    start: if cfg!(target_os = "macos") { "Open at login" } else { "Start at sign-in" },
+    exit: if cfg!(target_os = "macos") { "Quit" } else { "Exit" },
     settings: "Settings",
     general: "General",
     language: "Language",
@@ -99,6 +110,7 @@ const EN: Text = Text {
     use_extension: "On GNOME, use the volumemouse-rs extension for GNOME Shell instead of this program.",
     no_hotkeys: "This desktop offers programs no hotkeys",
     defaults: "Restore defaults",
+    colon: ": ",
 };
 
 const KO: Text = Text {
@@ -107,7 +119,7 @@ const KO: Text = Text {
     osd: "바뀐 볼륨 보이기",
     keep_mute: "음소거 유지",
     start: "로그인 때 시작",
-    exit: "끝내기",
+    exit: if cfg!(target_os = "macos") { "종료" } else { "끝내기" },
     settings: "설정",
     general: "일반",
     language: "언어",
@@ -143,6 +155,7 @@ const KO: Text = Text {
     use_extension: "GNOME 에서는 이 프로그램 대신 GNOME Shell 확장 volumemouse-rs 를 쓰세요.",
     no_hotkeys: "이 데스크톱에서는 프로그램이 단축키를 쓸 수 없습니다",
     defaults: "기본값으로",
+    colon: ": ",
 };
 
 const JA: Text = Text {
@@ -150,10 +163,10 @@ const JA: Text = Text {
     step: "音量のステップ",
     osd: "変更した音量を表示",
     keep_mute: "ミュートを維持",
-    start: "サインイン時に起動",
+    start: if cfg!(target_os = "macos") { "ログイン時に開く" } else { "サインイン時に起動" },
     exit: "終了",
     settings: "設定",
-    general: "全般",
+    general: if cfg!(target_os = "macos") { "一般" } else { "全般" },
     language: "言語",
     system_language: "システムに合わせる",
     osd_window: "音量ウィンドウ",
@@ -187,6 +200,7 @@ const JA: Text = Text {
     use_extension: "GNOME では、このプログラムの代わりに GNOME Shell 拡張機能 volumemouse-rs を使ってください。",
     no_hotkeys: "このデスクトップではショートカット キーを使えません",
     defaults: "既定値に戻す",
+    colon: ": ",
 };
 
 const ZH_CN: Text = Text {
@@ -197,7 +211,7 @@ const ZH_CN: Text = Text {
     start: "登录时启动",
     exit: "退出",
     settings: "设置",
-    general: "常规",
+    general: if cfg!(target_os = "macos") { "通用" } else { "常规" },
     language: "语言",
     system_language: "跟随系统",
     osd_window: "音量窗口",
@@ -231,6 +245,7 @@ const ZH_CN: Text = Text {
     use_extension: "在 GNOME 上，请使用 GNOME Shell 扩展 volumemouse-rs 代替本程序。",
     no_hotkeys: "此桌面不支持程序使用快捷键",
     defaults: "恢复默认值",
+    colon: ": ",
 };
 
 const ZH_TW: Text = Text {
@@ -275,6 +290,7 @@ const ZH_TW: Text = Text {
     use_extension: "在 GNOME 上，請改用 GNOME Shell 擴充套件 volumemouse-rs，不要使用本程式。",
     no_hotkeys: "此桌面環境不支援程式使用快速鍵",
     defaults: "還原預設值",
+    colon: ": ",
 };
 
 const DE: Text = Text {
@@ -308,7 +324,7 @@ const DE: Text = Text {
     hot_down: "Lautstärke senken",
     hot_mute: "Stummschaltung",
     hot_mic_mute: "Mikrofon stumm",
-    hot_output: "Nächste Ausgabe",
+    hot_output: "Nächstes Gerät",
     press_key: "Taste drücken",
     clear: "Leeren",
     hotkey_taken: "Ein anderes Programm nutzt diese Tastenkombination",
@@ -319,6 +335,7 @@ const DE: Text = Text {
     use_extension: "Verwenden Sie unter GNOME statt dieses Programms die GNOME-Shell-Erweiterung volumemouse-rs.",
     no_hotkeys: "Dieser Desktop unterstützt keine Tastenkombinationen",
     defaults: "Standardwerte wiederherstellen",
+    colon: ": ",
 };
 
 const FR: Text = Text {
@@ -328,7 +345,7 @@ const FR: Text = Text {
     keep_mute: "Rester muet",
     start: "Ouvrir à la connexion",
     exit: "Quitter",
-    settings: "Paramètres",
+    settings: if cfg!(target_os = "macos") { "Réglages" } else { "Paramètres" },
     general: "Général",
     language: "Langue",
     system_language: "Comme le système",
@@ -352,7 +369,7 @@ const FR: Text = Text {
     hot_down: "Baisser le volume",
     hot_mute: "Muet",
     hot_mic_mute: "Couper le micro",
-    hot_output: "Sortie suivante",
+    hot_output: "Périphérique suivant",
     press_key: "Pressez une touche",
     clear: "Effacer",
     hotkey_taken: "Un autre programme utilise ce raccourci",
@@ -363,6 +380,7 @@ const FR: Text = Text {
     use_extension: "Sous GNOME, utilisez l'extension volumemouse-rs pour GNOME Shell au lieu de ce programme.",
     no_hotkeys: "Ce bureau ne propose pas de raccourcis aux programmes",
     defaults: "Rétablir les valeurs par défaut",
+    colon: "\u{a0}: ",
 };
 
 const ES: Text = Text {
@@ -372,7 +390,7 @@ const ES: Text = Text {
     keep_mute: "Mantener silenciado",
     start: "Abrir al iniciar sesión",
     exit: "Salir",
-    settings: "Configuración",
+    settings: if cfg!(target_os = "macos") { "Ajustes" } else { "Configuración" },
     general: "General",
     language: "Idioma",
     system_language: "Como el sistema",
@@ -396,7 +414,7 @@ const ES: Text = Text {
     hot_down: "Bajar volumen",
     hot_mute: "Silencio",
     hot_mic_mute: "Silenciar micrófono",
-    hot_output: "Siguiente salida",
+    hot_output: "Siguiente dispositivo",
     press_key: "Pulse una tecla",
     clear: "Borrar",
     hotkey_taken: "Otro programa usa este atajo",
@@ -407,6 +425,7 @@ const ES: Text = Text {
     use_extension: "En GNOME, use la extensión volumemouse-rs para GNOME Shell en lugar de este programa.",
     no_hotkeys: "Este escritorio no ofrece atajos a los programas",
     defaults: "Restaurar valores predeterminados",
+    colon: ": ",
 };
 
 pub fn of(lang: Lang) -> &'static Text {
@@ -428,9 +447,18 @@ mod tests {
 
     #[test]
     fn languages() {
-        for (lang, exit) in [(Lang::Ko, "끝내기"), (Lang::ZhTw, "結束"), (Lang::De, "Beenden")] {
+        let ko = if cfg!(target_os = "macos") { "종료" } else { "끝내기" };
+        for (lang, exit) in [(Lang::Ko, ko), (Lang::ZhTw, "結束"), (Lang::De, "Beenden")] {
             assert_eq!(of(lang).exit, exit);
         }
+    }
+
+    #[test]
+    fn a_colon_is_written_as_the_language_does() {
+        let mute = |lang| of(lang).pair(of(lang).microphone, of(lang).hot_mute);
+        assert_eq!(mute(Lang::Fr), "Microphone\u{a0}: Muet");
+        assert_eq!(mute(Lang::En), "Microphone: Mute");
+        assert_eq!(of(Lang::Ko).pair("마이크", format_args!("{}%", 40)), "마이크: 40%");
     }
 
     #[test]
@@ -444,7 +472,7 @@ mod tests {
                 style_number, osd_place, place_taskbar, place_bottom, place_top, place_center,
                 osd_size, osd_time, osd_color, hot_up, hot_down, hot_mute, hot_mic_mute,
                 hot_output, press_key, clear, hotkey_taken, output_device, microphone,
-                cannot_mute, wheel_refused, use_extension, no_hotkeys, defaults,
+                cannot_mute, wheel_refused, use_extension, no_hotkeys, defaults, colon,
             } = *t;
             for s in [
                 version, step, osd, keep_mute, start, exit, settings, general, language,
@@ -453,7 +481,7 @@ mod tests {
                 style_number, osd_place, place_taskbar, place_bottom, place_top, place_center,
                 osd_size, osd_time, osd_color, hot_up, hot_down, hot_mute, hot_mic_mute,
                 hot_output, press_key, clear, hotkey_taken, output_device, microphone,
-                cannot_mute, wheel_refused, use_extension, no_hotkeys, defaults,
+                cannot_mute, wheel_refused, use_extension, no_hotkeys, defaults, colon,
             ] {
                 assert!(!s.is_empty());
             }

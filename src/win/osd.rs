@@ -34,14 +34,14 @@ use windows::core::{PCWSTR, Result, w};
 use super::taskbar;
 use crate::config::{OsdPlace, OsdStyle, Settings};
 use crate::icon;
-use crate::osd_layout::{Content, Hit, Layout, Rect, Shape, Spot, work_beside};
+use crate::osd_layout::{Content, Hit, Layout, Rect, Shape, Spot, is_bar_of, work_beside};
 
 /// In windows-rs only behind the feature of the common controls.
 const WM_MOUSELEAVE: u32 = 0x02a3;
 
 const HIDE_TIMER: usize = 1;
 const RAISE_TIMER: usize = 2;
-/// How often the window goes back on top while it is up, in ms.
+/// How often the window looks for a tooltip to go over while it is up, in ms.
 const RAISE_EVERY: u32 = 50;
 
 /// COLORREF is 0x00BBGGRR.
@@ -79,7 +79,7 @@ thread_local! {
         const { Cell::new((HICON(std::ptr::null_mut()), 0, false)) };
     /// Whether the bar is being dragged, with the mouse captured.
     static DRAGGING: Cell<bool> = const { Cell::new(false) };
-    /// The foreground window when the window was last put on top.
+    /// The foreground window when the window was last shown.
     static FOREGROUND: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
 
@@ -147,12 +147,12 @@ impl Osd {
     }
 
     /// Keeps the window over the tooltip of a tray icon, which comes later,
-    /// but not over a menu.
+    /// until it hides or a menu opens.
     fn keep_on_top(&self) {
-        if unsafe { IsWindowVisible(self.hwnd) }.as_bool() && !menu_open() {
+        if unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
             FOREGROUND.set(unsafe { GetForegroundWindow() });
-            raise(self.hwnd);
             unsafe { SetTimer(Some(self.hwnd), RAISE_TIMER, RAISE_EVERY, None) };
+            raise(self.hwnd);
         }
     }
 
@@ -251,9 +251,29 @@ fn hide(hwnd: HWND) {
     }
 }
 
+/// Puts the window over a tooltip of the taskbar, if there is one. Ends the
+/// timer for that when a menu is open.
 fn raise(hwnd: HWND) {
-    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
+    if menu_may_be_open() || menu_open() {
+        let _ = unsafe { KillTimer(Some(hwnd), RAISE_TIMER) };
+    } else if tooltip_up() {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
+    }
+}
+
+/// Whether Explorer, which has the taskbar, shows a tooltip. In Windows 11
+/// this is also true of a menu of the taskbar.
+fn tooltip_up() -> bool {
+    let process = |hwnd: HWND| {
+        let mut id = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut id)) };
+        id
+    };
+    let explorer = process(taskbar::main().0);
+    visible(w!("Xaml_WindowedPopupClass"))
+        .chain(visible(w!("tooltips_class32")))
+        .any(|tip| process(tip) == explorer)
 }
 
 /// Whether a menu is open. Those of the Windows 11 taskbar are told from its
@@ -275,7 +295,7 @@ fn visible(class: PCWSTR) -> impl Iterator<Item = HWND> {
     .filter(|&hwnd| unsafe { IsWindowVisible(hwnd) }.as_bool())
 }
 
-/// Whether the user may have opened a menu since the window was put on top.
+/// Whether the user may have opened a menu since the window was last shown.
 /// To Windows 11 a tray icon's menu and its tooltip are windows of one kind.
 fn menu_may_be_open() -> bool {
     let down = |key: u16| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
@@ -302,13 +322,11 @@ fn lay_out(look: &Look, shape: Shape) -> (Layout, (i32, i32)) {
     let place = if taskbar.is_invalid() { OsdPlace::Bottom } else { settings.osd_place };
     let (bar, bar_monitor) = bar_once_up(taskbar, cursor);
     let info = monitor_info(cursor);
-    let (over, over_monitor) = match taskbar::at(cursor) {
-        Some(at_cursor) => bar_once_up(at_cursor, cursor),
-        None => (bar, bar_monitor),
-    };
-    let mut work = rect(info.rcWork);
-    if over_monitor == rect(info.rcMonitor) {
-        work = work_beside(work, over, over_monitor, place);
+    let (mut work, monitor) = (rect(info.rcWork), rect(info.rcMonitor));
+    let at_cursor = taskbar::at(cursor).map(window_rect);
+    let mut bars = taskbar::all().into_iter().map(window_rect);
+    if let Some(over) = at_cursor.or_else(|| bars.find(|&bar| is_bar_of(bar, monitor))) {
+        work = work_beside(work, over.moved_into(monitor), monitor, place);
     }
     let spot = Spot { bar, bar_monitor, cursor: (cursor.x, cursor.y), work };
     let dpi = if place == OsdPlace::Taskbar {
@@ -324,8 +342,7 @@ fn lay_out(look: &Look, shape: Shape) -> (Layout, (i32, i32)) {
 
 /// Where `taskbar` is, or comes up when it hides itself, and its monitor.
 fn bar_once_up(taskbar: HWND, cursor: POINT) -> (Rect, Rect) {
-    let mut bar = RECT::default();
-    let _ = unsafe { GetWindowRect(taskbar, &mut bar) };
+    let bar = window_rect(taskbar);
     // While hidden it may be mostly on the next monitor.
     let on_bar = if taskbar == taskbar::main().0 {
         POINT::default()
@@ -336,7 +353,13 @@ fn bar_once_up(taskbar: HWND, cursor: POINT) -> (Rect, Rect) {
         }
     };
     let monitor = rect(monitor_info(on_bar).rcMonitor);
-    (rect(bar).moved_into(monitor), monitor)
+    (bar.moved_into(monitor), monitor)
+}
+
+fn window_rect(hwnd: HWND) -> Rect {
+    let mut r = RECT::default();
+    let _ = unsafe { GetWindowRect(hwnd, &mut r) };
+    rect(r)
 }
 
 fn rect(r: RECT) -> Rect {
@@ -413,11 +436,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 LRESULT(0)
             }
             WM_TIMER if wp.0 == RAISE_TIMER => {
-                if menu_may_be_open() {
-                    let _ = KillTimer(Some(hwnd), RAISE_TIMER);
-                } else {
-                    raise(hwnd);
-                }
+                raise(hwnd);
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),

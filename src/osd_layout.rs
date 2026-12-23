@@ -47,6 +47,7 @@ impl Rect {
 
     /// Moved as little as it takes to be inside `area`: where a taskbar that
     /// hides itself is once it is up.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn moved_into(self, area: Rect) -> Rect {
         let by = |from: i32, to: i32, low: i32, high: i32| (high - to).min(0).max(low - from);
         let x = by(self.left, self.right, area.left, area.right);
@@ -219,12 +220,25 @@ impl Edge {
 
 /// `work` without the taskbar where `place` puts the window at the taskbar's
 /// edge. The work area has a taskbar that hides itself in it.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn work_beside(work: Rect, bar: Rect, monitor: Rect, place: OsdPlace) -> Rect {
     match (place, Edge::of(bar, monitor)) {
         (OsdPlace::Bottom, Edge::Bottom) => Rect { bottom: work.bottom.min(bar.top), ..work },
         (OsdPlace::Top, Edge::Top) => Rect { top: work.top.max(bar.bottom), ..work },
         _ => work,
     }
+}
+
+/// Whether the taskbar `bar` is that of `monitor`. One that hides itself is
+/// mostly past the edge of its own monitor, and so mostly on the next one.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn is_bar_of(bar: Rect, monitor: Rect) -> bool {
+    let (b, m) = (bar, monitor);
+    let touches = b.left < m.right && b.right > m.left && b.top < m.bottom && b.bottom > m.top;
+    let up = bar.moved_into(monitor);
+    let (x, y) = ((up.left - bar.left).abs(), (up.top - bar.top).abs());
+    let (hidden, thick) = (x.max(y), bar.width().min(bar.height()));
+    touches && x.min(y) == 0 && (hidden == 0 || (thick / 2..=thick).contains(&hidden))
 }
 
 /// What the window is placed by, in screen pixels.
@@ -576,6 +590,29 @@ mod tests {
                 assert_eq!(work_beside(m, bar, m, OsdPlace::Taskbar), m);
             }
         }
+    }
+
+    #[test]
+    fn taskbar_of_a_monitor() {
+        let main = MONITOR;
+        let below = Rect::new(0, 800, 1920, 1880);
+        let above = Rect::new(0, -1080, 1920, 0);
+        let right = Rect::new(1280, 0, 3200, 800);
+        let monitors = [main, below, above, right];
+        // Hidden at the bottom of each, but for 2 pixels, and up.
+        for own in monitors {
+            let hidden = Rect { top: own.bottom - 2, bottom: own.bottom + 46, ..own };
+            let up = Rect { top: own.bottom - 48, ..own };
+            for m in monitors {
+                assert_eq!(is_bar_of(hidden, m), m == own, "{hidden:?} {m:?}");
+                assert_eq!(is_bar_of(up, m), m == own, "{up:?} {m:?}");
+            }
+        }
+        // A monitor below that starts further right.
+        assert!(!is_bar_of(Rect::new(0, 798, 1280, 846), Rect::new(40, 800, 1320, 1600)));
+        // At the left of the right one, hidden over the main one.
+        let left = Rect::new(1234, 0, 1282, 800);
+        assert!(is_bar_of(left, right) && !is_bar_of(left, main));
     }
 
     /// Taskbars `thick` at the bottom, top, left and right of `m`, each

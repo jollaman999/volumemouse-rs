@@ -394,9 +394,9 @@ impl App {
                 if let Ok(level) = devices::toggle_mic_mute() {
                     let t = text(&settings);
                     self.message(&if level.muted {
-                        format!("{}: {}", t.microphone, t.hot_mute)
+                        t.pair(t.microphone, t.hot_mute)
                     } else {
-                        format!("{}: {}%", t.microphone, level.percent)
+                        t.pair(t.microphone, format_args!("{}%", level.percent))
                     });
                 }
                 return;

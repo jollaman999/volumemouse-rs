@@ -116,8 +116,9 @@ class VolumemouseHotkeyRow extends Adw.ActionRow {
             this._wait(false);
             return Gdk.EVENT_STOP;
         }
-        // Without a modifier it would take the key from every program.
-        if (!mods && !isFunctionKey(keyval))
+        // Without a modifier, or with Shift alone, it would take the key from
+        // every program.
+        if (!(mods & ~Gdk.ModifierType.SHIFT_MASK) && !isFunctionKey(keyval))
             return Gdk.EVENT_STOP;
         const accel = Gtk.accelerator_name(keyval, mods);
         for (const other of this._others) {

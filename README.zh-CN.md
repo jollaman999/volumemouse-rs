@@ -61,9 +61,9 @@ Windows；光标离开后就移除钩子。
 
 - **常规**：音量步长可设为 1 到 20 个百分点，还可设置 volumemouse-rs 不会超过的最大音量
 - **音量窗口**：可选水平条、垂直条、仅数字或关闭，并设置位置、大小、颜色和显示时间
-- **快捷键**：增大音量、减小音量、静音、麦克风静音、下一个输出设备。初始时均未设置。点击输入框，按下 Ctrl、Alt、Shift、
-  Win 的任意组合加一个按键即可设置（例如 Ctrl+Alt+Up），F 键也可单独使用。被其他程序占用的
-  快捷键显示为红色，该程序释放后立即生效。Windows 把单独的 F12 留给调试器使用，但 F12 与 Ctrl、Alt 或
+- **快捷键**：增大音量、减小音量、静音、麦克风静音、下一个输出设备。初始时均未设置。点击输入框，按下 Ctrl、Alt、Win
+  中的至少一个加一个按键即可设置（例如 Ctrl+Alt+Up）。可以再加上 Shift，但只用 Shift 不行；只有 F 键可以单独使用或只与
+  Shift 组合。被其他程序占用的快捷键显示为红色，该程序释放后几秒内生效。Windows 把单独的 F12 留给调试器使用，但 F12 与 Ctrl、Alt 或
   Shift 组合可以使用
 
 更改立即生效。在 Windows 上，设置保存在 `HKCU\Software\volumemouse-rs`。界面语言跟随系统，
@@ -81,7 +81,8 @@ gnome-extensions install --force volumemouse@jollaman999.github.io.shell-extensi
 gnome-extensions enable volumemouse@jollaman999.github.io
 ```
 
-顶栏上的扬声器图标提供相同的菜单和设置。
+顶栏上的扬声器图标提供相同的菜单和设置，但没有“登录时启动”和“退出”，请改为启用或停用扩展。
+启用后，登录时会自动启动。
 
 ### 其他 Linux 桌面
 

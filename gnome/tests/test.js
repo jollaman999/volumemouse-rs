@@ -165,7 +165,8 @@ test('the words are those of src/text.rs', () => {
     const source = new TextDecoder().decode(GLib.file_get_contents(path)[1]);
     for (const [lang, words] of Object.entries(ALL)) {
         const block = source.split(`const ${lang}: Text = Text {`)[1].split('\n};')[0];
-        const rust = Object.fromEntries([...block.matchAll(/(\w+):\s*"(.*?)",/g)].map(
+        // Of the words that differ by OS, those after the last `else`.
+        const rust = Object.fromEntries([...block.matchAll(/^ {4}(\w+): (?:.* else \{ )?"(.*?)"(?: \})?,$/gm)].map(
             ([, name, word]) => [name.replace(/_(.)/g, (_, c) => c.toUpperCase()), word]));
         for (const [name, word] of Object.entries(words)) {
             if (name === 'placeTopBar')
