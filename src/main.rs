@@ -7,6 +7,7 @@
 mod config;
 mod hotkey;
 mod icon;
+mod osd_layout;
 #[allow(dead_code)]
 mod text;
 mod watch;

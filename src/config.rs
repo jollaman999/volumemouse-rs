@@ -25,17 +25,6 @@ pub enum OsdStyle {
 
 impl OsdStyle {
     pub const ALL: [Self; 4] = [Self::Off, Self::Horizontal, Self::Vertical, Self::Number];
-
-    /// Off when shown, back to the style last shown when off. `shown`
-    /// keeps that style.
-    pub fn toggled(self, shown: &mut Self) -> Self {
-        if self == Self::Off {
-            *shown
-        } else {
-            *shown = self;
-            Self::Off
-        }
-    }
 }
 
 /// Where the OSD shows. The numbers are the stored ones.
@@ -61,6 +50,9 @@ pub struct Settings {
     /// The highest percent this program raises the volume to.
     pub max_volume: u32,
     pub osd_style: OsdStyle,
+    /// The style when last not off, for the menu to bring back. Set with
+    /// `osd_style` by [`Settings::set_osd_style`].
+    pub osd_last: OsdStyle,
     pub osd_place: OsdPlace,
     /// Percent of the normal size.
     pub osd_size: u32,
@@ -82,6 +74,7 @@ impl Default for Settings {
             keep_mute: true,
             max_volume: 100,
             osd_style: OsdStyle::Horizontal,
+            osd_last: OsdStyle::Horizontal,
             osd_place: OsdPlace::Taskbar,
             osd_size: 100,
             osd_ms: 1200,
@@ -120,11 +113,20 @@ impl Settings {
             None if number("Osd") == Some(0) => OsdStyle::Off,
             None => default.osd_style,
         };
+        let osd_last = if osd_style == OsdStyle::Off {
+            number("OsdLast")
+                .and_then(|v| OsdStyle::ALL.get(v as usize).copied())
+                .filter(|&style| style != OsdStyle::Off)
+                .unwrap_or(default.osd_last)
+        } else {
+            osd_style
+        };
         Self {
             step: within("Step", STEP_RANGE, default.step),
             keep_mute: within("KeepMute", 0..=1, u32::from(default.keep_mute)) != 0,
             max_volume: within("MaxVolume", MAX_VOLUME_RANGE, default.max_volume),
             osd_style,
+            osd_last,
             osd_place: number("OsdPlace")
                 .and_then(|v| OsdPlace::ALL.get(v as usize).copied())
                 .unwrap_or(default.osd_place),
@@ -140,13 +142,14 @@ impl Settings {
     }
 
     /// Every setting by name, for a store to keep.
-    pub fn values(&self) -> [(&'static str, Value); 13] {
+    pub fn values(&self) -> [(&'static str, Value); 14] {
         let hotkey = |h: Option<Hotkey>| Value::Text(h.map(|h| h.to_string()).unwrap_or_default());
         [
             ("Step", Value::Number(self.step)),
             ("KeepMute", Value::Number(u32::from(self.keep_mute))),
             ("MaxVolume", Value::Number(self.max_volume)),
             ("OsdStyle", Value::Number(self.osd_style as u32)),
+            ("OsdLast", Value::Number(self.osd_last as u32)),
             ("OsdPlace", Value::Number(self.osd_place as u32)),
             ("OsdSize", Value::Number(self.osd_size)),
             ("OsdMs", Value::Number(self.osd_ms)),
@@ -157,6 +160,18 @@ impl Settings {
             ("HotMicMute", hotkey(self.hot_mic_mute)),
             ("HotOutput", hotkey(self.hot_output)),
         ]
+    }
+
+    pub fn set_osd_style(&mut self, style: OsdStyle) {
+        if style != OsdStyle::Off {
+            self.osd_last = style;
+        }
+        self.osd_style = style;
+    }
+
+    /// Off when shown, back to the style last shown when off.
+    pub fn toggle_osd(&mut self) {
+        self.set_osd_style(if self.osd_style == OsdStyle::Off { self.osd_last } else { OsdStyle::Off });
     }
 }
 
@@ -199,6 +214,7 @@ mod tests {
             keep_mute: false,
             max_volume: 60,
             osd_style: OsdStyle::Number,
+            osd_last: OsdStyle::Number,
             osd_place: OsdPlace::Center,
             osd_size: 150,
             osd_ms: 3000,
@@ -214,7 +230,8 @@ mod tests {
         assert_eq!(read(&s.values()), s);
         assert_eq!(read(&Settings::default().values()), Settings::default());
         for (style, place) in OsdStyle::ALL.into_iter().zip(OsdPlace::ALL) {
-            let s = Settings { osd_style: style, osd_place: place, ..Settings::default() };
+            let mut s = Settings { osd_place: place, ..Settings::default() };
+            s.set_osd_style(style);
             assert_eq!(read(&s.values()), s);
         }
     }
@@ -224,8 +241,9 @@ mod tests {
         let s = Settings { hot_up: Hotkey::parse("Ctrl+Alt+Up"), ..Settings::default() };
         let values = s.values();
         assert_eq!(values[3], ("OsdStyle", Value::Number(1)));
-        assert_eq!(values[8], ("HotUp", Value::Text("Ctrl+Alt+Up".into())));
-        assert_eq!(values[9], ("HotDown", Value::Text(String::new())));
+        assert_eq!(values[4], ("OsdLast", Value::Number(1)));
+        assert_eq!(values[9], ("HotUp", Value::Text("Ctrl+Alt+Up".into())));
+        assert_eq!(values[10], ("HotDown", Value::Text(String::new())));
         assert_eq!(read_number("OsdStyle", 2).osd_style, OsdStyle::Vertical);
         assert_eq!(read_number("OsdPlace", 1).osd_place, OsdPlace::Bottom);
         assert_eq!(read_number("OsdPlace", 2).osd_place, OsdPlace::Top);
@@ -278,9 +296,26 @@ mod tests {
 
     #[test]
     fn toggle_goes_back_to_the_last_style() {
-        let mut shown = OsdStyle::Horizontal;
-        assert_eq!(OsdStyle::Off.toggled(&mut shown), OsdStyle::Horizontal);
-        assert_eq!(OsdStyle::Vertical.toggled(&mut shown), OsdStyle::Off);
-        assert_eq!(OsdStyle::Off.toggled(&mut shown), OsdStyle::Vertical);
+        let mut s = read_number("Osd", 0);
+        s.toggle_osd();
+        assert_eq!(s.osd_style, OsdStyle::Horizontal);
+        s.set_osd_style(OsdStyle::Vertical);
+        s.toggle_osd();
+        assert_eq!(s.osd_style, OsdStyle::Off);
+        // Also after a restart.
+        let mut s = read(&s.values());
+        assert_eq!((s.osd_style, s.osd_last), (OsdStyle::Off, OsdStyle::Vertical));
+        s.toggle_osd();
+        assert_eq!(s.osd_style, OsdStyle::Vertical);
+    }
+
+    #[test]
+    fn last_style_is_never_off() {
+        for (stored, last) in [(0, OsdStyle::Horizontal), (3, OsdStyle::Number), (4, OsdStyle::Horizontal)] {
+            let s = read(&[("OsdStyle", Value::Number(0)), ("OsdLast", Value::Number(stored))]);
+            assert_eq!(s.osd_last, last);
+        }
+        let s = read(&[("OsdStyle", Value::Number(2)), ("OsdLast", Value::Number(3))]);
+        assert_eq!(s.osd_last, OsdStyle::Vertical);
     }
 }

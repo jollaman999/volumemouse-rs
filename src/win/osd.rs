@@ -1,25 +1,25 @@
-//! A small window that shows the volume for a moment after a change, just
-//! off the taskbar near the cursor. A click or drag on the bar sets the
-//! volume, a click on the speaker mutes or unmutes. It never takes focus
-//! and stays while the cursor is on it.
+//! A small window that shows the volume for a moment after a change, in
+//! the shape and place of the settings. A click or drag on the bar sets
+//! the volume, a click on the speaker mutes or unmutes. It never takes
+//! focus and stays while the cursor is on it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateRoundRectRgn,
-    CreateSolidBrush, DEFAULT_CHARSET, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject,
-    DrawTextW, EndPaint, FF_DONTCARE, FW_SEMIBOLD, FillRect, GetMonitorInfoW, HGDIOBJ,
-    InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, OUT_DEFAULT_PRECIS,
+    CreateSolidBrush, DEFAULT_CHARSET, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT,
+    DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FF_DONTCARE, FW_SEMIBOLD,
+    FillRect, GetMonitorInfoW, HDC, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, OUT_DEFAULT_PRECIS,
     PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon,
-    DrawIconEx, GetClientRect, GetCursorPos, GetWindowRect, HICON, HWND_TOPMOST, IDC_ARROW,
+    DrawIconEx, GetCursorPos, GetWindowRect, HICON, HWND_TOPMOST, IDC_ARROW,
     IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE,
     RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
     SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
@@ -28,48 +28,54 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Result, w};
 
+use crate::config::{OsdPlace, Settings};
 use crate::icon;
-use crate::wheel;
+use crate::osd_layout::{Content, Hit, Layout, Rect, Shape, Spot};
 
 /// In windows-rs only behind the feature of the common controls.
 const WM_MOUSELEAVE: u32 = 0x02a3;
 
-/// How long the window stays after the last change, or after the cursor
-/// left it.
-const SHOW_MS: u32 = 1200;
 const HIDE_TIMER: usize = 1;
-
-/// Sizes at 96 DPI.
-const WIDTH: i32 = 240;
-const HEIGHT: i32 = 44;
-const PAD: i32 = 14;
-const ICON: i32 = 20;
-const GAP: i32 = 12;
-const TEXT: i32 = 44;
-const TRACK: i32 = 4;
-const RADIUS: i32 = 8;
-const FONT: i32 = 15;
-/// Room between the taskbar and the window.
-const MARGIN: i32 = 8;
 
 /// COLORREF is 0x00BBGGRR.
 const BACKGROUND: COLORREF = COLORREF(0x0020_2020);
 const TRACK_EMPTY: COLORREF = COLORREF(0x0050_5050);
-const TRACK_FULL: COLORREF = COLORREF(0x00d4_7800);
 const TRACK_MUTED: COLORREF = COLORREF(0x0080_8080);
 const TEXT_COLOR: COLORREF = COLORREF(0x00ff_ffff);
 const TEXT_MUTED: COLORREF = COLORREF(0x00a0_a0a0);
 
+/// What the window is drawn and placed by.
+#[derive(Clone, Copy)]
+struct Look {
+    settings: Settings,
+    taskbar: HWND,
+    cursor: POINT,
+}
+
+/// The window as it is up.
+#[derive(Clone)]
+struct Shown {
+    content: Content,
+    layout: Layout,
+    look: Look,
+    /// The look to take on when the drag ends.
+    next: Option<Look>,
+}
+
 thread_local! {
-    /// What the window shows: percent, muted, and the scale (DPI / 96)
-    /// in hundredths.
-    static SHOWN: Cell<(u32, bool, i32)> = const { Cell::new((0, false, 100)) };
+    /// None until the window first shows. Never borrowed during a Windows
+    /// call that may come back into the window procedure.
+    static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
     /// The speaker drawn in the window, and the size and mute it was made
     /// for.
     static SPEAKER: Cell<(HICON, i32, bool)> =
         const { Cell::new((HICON(std::ptr::null_mut()), 0, false)) };
     /// Whether the bar is being dragged, with the mouse captured.
     static DRAGGING: Cell<bool> = const { Cell::new(false) };
+}
+
+fn shown() -> Option<Shown> {
+    SHOWN.with(|s| s.borrow().clone())
 }
 
 /// What the user did on the window.
@@ -113,52 +119,101 @@ impl Osd {
         }
     }
 
-    /// Shows `percent` next to `taskbar`, near `cursor`, for [`SHOW_MS`].
-    /// While the window is up it stays where it is and only the number
-    /// changes; it finds a new place when it shows again after hiding.
-    pub fn show(&self, taskbar: HWND, cursor: POINT, percent: u32, muted: bool) {
-        unsafe {
-            if !IsWindowVisible(self.hwnd).as_bool() {
-                let dpi = match GetDpiForWindow(taskbar) {
-                    0 => 96,
-                    d => d as i32,
-                };
-                let px = |v: i32| v * dpi / 96;
-                let (w, h) = (px(WIDTH), px(HEIGHT));
-                let (x, y) = place(taskbar, cursor, w, h, px(MARGIN));
-                SHOWN.set((percent, muted, dpi * 100 / 96));
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    Some(HWND_TOPMOST),
-                    x,
-                    y,
-                    w,
-                    h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-                let r = px(RADIUS) * 2;
-                SetWindowRgn(self.hwnd, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r)), true);
-            }
-        }
-        self.update(percent, muted);
+    /// Shows `percent` for the time in `settings`, next to `taskbar` near
+    /// `cursor` or where else they say. While the window is up it stays
+    /// where it is and only the number changes; it finds a new place when
+    /// its shape, size or place in the settings changes or it shows again
+    /// after hiding. New settings wait for the end of a drag.
+    pub fn show(&self, settings: &Settings, taskbar: HWND, cursor: POINT, percent: u32, muted: bool) {
+        let settings = *settings;
+        self.put(Look { settings, taskbar, cursor }, Content::Level { percent, muted });
     }
 
-    /// Changes what the window shows and restarts its [`SHOW_MS`], if it
-    /// is up.
+    /// Shows a short text in place of the volume, in every style.
+    #[allow(dead_code)]
+    pub fn message(&self, settings: &Settings, taskbar: HWND, cursor: POINT, text: &str) {
+        let settings = *settings;
+        self.put(Look { settings, taskbar, cursor }, Content::Message(text.to_string()));
+    }
+
+    /// Changes what the window shows and restarts its time, if it is up.
     pub fn update(&self, percent: u32, muted: bool) {
-        unsafe {
-            if !IsWindowVisible(self.hwnd).as_bool() {
-                return;
+        if let Some(s) = shown() {
+            if unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
+                self.put(s.next.unwrap_or(s.look), Content::Level { percent, muted });
             }
-            let (_, _, scale) = SHOWN.get();
-            SHOWN.set((percent, muted, scale));
+        }
+    }
+
+    fn put(&self, look: Look, content: Content) {
+        let up = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
+        let old = shown().filter(|_| up);
+        let shape = Shape::of(look.settings.osd_style, &content);
+        match (old, shape) {
+            (Some(old), _) if DRAGGING.get() && matches!(content, Content::Level { .. }) => {
+                SHOWN.set(Some(Shown { content, next: Some(look), ..old }));
+            }
+            // A message stays up when the style shows no volume.
+            (Some(_), None) => {}
+            (None, None) => return,
+            (Some(old), Some(shape)) if shape == old.layout.shape && same_place(&old.look, &look) => {
+                let look = Look { settings: look.settings, ..old.look };
+                SHOWN.set(Some(Shown { content, look, next: None, ..old }));
+            }
+            (_, Some(shape)) => {
+                let (layout, at) = lay_out(&look, shape);
+                SHOWN.set(Some(Shown { content, layout, look, next: None }));
+                self.move_to(&layout, at);
+            }
+        }
+        unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
-            SetTimer(Some(self.hwnd), HIDE_TIMER, SHOW_MS, None);
+        }
+        restart_timer(self.hwnd);
+    }
+
+    /// Takes on what came during the drag that just ended.
+    fn drag_ended(&self) {
+        match shown() {
+            Some(Shown { content, next: Some(next), .. }) => self.put(next, content),
+            _ => restart_timer(self.hwnd),
+        }
+    }
+
+    fn move_to(&self, layout: &Layout, (x, y): (i32, i32)) {
+        let (w, h, r) = (layout.width, layout.height, layout.radius() * 2);
+        unsafe {
+            if DRAGGING.get() {
+                let _ = ReleaseCapture();
+            }
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            SetWindowRgn(self.hwnd, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r)), true);
         }
     }
 
     pub fn under_cursor(&self) -> bool {
         under_cursor(self.hwnd)
+    }
+}
+
+/// Whether the settings of both put a window of one shape at one place in
+/// one size.
+fn same_place(a: &Look, b: &Look) -> bool {
+    (a.settings.osd_place, a.settings.osd_size) == (b.settings.osd_place, b.settings.osd_size)
+}
+
+/// Hides the window once its time passes from now.
+fn restart_timer(hwnd: HWND) {
+    if let Some(s) = shown() {
+        unsafe { SetTimer(Some(hwnd), HIDE_TIMER, s.look.settings.osd_ms, None) };
     }
 }
 
@@ -168,43 +223,56 @@ fn under_cursor(hwnd: HWND) -> bool {
     unsafe { GetCursorPos(&mut pt).is_ok() && WindowFromPoint(pt) == hwnd }
 }
 
-/// The left and right end of the bar in a window `width` wide.
-fn track_ends(width: i32, scale: i32) -> (i32, i32) {
-    let px = |v: i32| v * scale / 100;
-    (
-        px(PAD) + px(ICON) + px(GAP),
-        width - px(PAD) - px(TEXT) - px(GAP),
-    )
+/// The window's layout in `shape` and its top left on the screen.
+fn lay_out(look: &Look, shape: Shape) -> (Layout, (i32, i32)) {
+    let Look { settings, taskbar, cursor } = *look;
+    let place = settings.osd_place;
+    let mut bar = RECT::default();
+    let _ = unsafe { GetWindowRect(taskbar, &mut bar) };
+    let on_bar = POINT {
+        x: cursor.x.min(bar.right - 1).max(bar.left),
+        y: cursor.y.min(bar.bottom - 1).max(bar.top),
+    };
+    let spot = Spot {
+        bar: rect(bar),
+        bar_monitor: rect(monitor_info(on_bar).rcMonitor),
+        cursor: (cursor.x, cursor.y),
+        work: rect(monitor_info(cursor).rcWork),
+    };
+    let dpi = if place == OsdPlace::Taskbar {
+        unsafe { GetDpiForWindow(taskbar) }
+    } else {
+        monitor_dpi(cursor)
+    };
+    let dpi = if dpi == 0 { 96 } else { dpi };
+    let scale = spot.fit(place, shape, (dpi * settings.osd_size / 96) as i32);
+    let layout = Layout::new(shape, scale);
+    (layout, spot.place(place, &layout))
 }
 
-/// The top left of a `w` x `h` window beside the taskbar, on the side
-/// away from the screen edge, centred on the cursor along the taskbar and
-/// kept on the monitor.
-fn place(taskbar: HWND, cursor: POINT, w: i32, h: i32, margin: i32) -> (i32, i32) {
-    let mut bar = RECT::default();
+fn rect(r: RECT) -> Rect {
+    Rect::new(r.left, r.top, r.right, r.bottom)
+}
+
+fn monitor_info(at: POINT) -> MONITORINFO {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
     unsafe {
-        let _ = GetWindowRect(taskbar, &mut bar);
-        let _ = GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut info);
+        let _ = GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut info);
     }
-    let m = info.rcMonitor;
-    let horizontal = bar.right - bar.left >= bar.bottom - bar.top;
-    let (x, y) = if horizontal {
-        let x = cursor.x - w / 2;
-        let at_top = bar.top - m.top < m.bottom - bar.bottom;
-        (x, if at_top { bar.bottom + margin } else { bar.top - margin - h })
-    } else {
-        let y = cursor.y - h / 2;
-        let at_left = bar.left - m.left < m.right - bar.right;
-        (if at_left { bar.right + margin } else { bar.left - margin - w }, y)
-    };
-    (
-        x.clamp(m.left, (m.right - w).max(m.left)),
-        y.clamp(m.top, (m.bottom - h).max(m.top)),
-    )
+    info
+}
+
+/// The DPI of the monitor at a point, 0 when unknown.
+fn monitor_dpi(at: POINT) -> u32 {
+    let (mut x, mut y) = (0, 0);
+    unsafe {
+        let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    }
+    x
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -216,7 +284,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_LBUTTONDOWN => {
-                press(hwnd, mouse_x(lp));
+                press(hwnd, mouse_at(lp));
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
@@ -229,10 +297,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 };
                 let _ = TrackMouseEvent(&mut track);
                 if DRAGGING.get() {
-                    let percent = percent_at(hwnd, mouse_x(lp));
-                    if percent != SHOWN.get().0 {
-                        super::osd_action(Action::Set(percent));
-                    }
+                    drag(mouse_at(lp));
                 }
                 LRESULT(0)
             }
@@ -245,11 +310,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_CAPTURECHANGED => {
                 DRAGGING.set(false);
-                SetTimer(Some(hwnd), HIDE_TIMER, SHOW_MS, None);
+                Osd { hwnd }.drag_ended();
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
-                SetTimer(Some(hwnd), HIDE_TIMER, SHOW_MS, None);
+                restart_timer(hwnd);
                 LRESULT(0)
             }
             // In use: the timer keeps running and looks again.
@@ -264,68 +329,64 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
-/// The x of a mouse message, negative left of the window.
-fn mouse_x(lp: LPARAM) -> i32 {
-    i32::from(lp.0 as i16)
+/// The x and y of a mouse message, negative left of and above the window.
+fn mouse_at(lp: LPARAM) -> (i32, i32) {
+    (i32::from(lp.0 as i16), i32::from((lp.0 >> 16) as i16))
 }
 
-/// The percent at `x` on the window's bar.
-fn percent_at(hwnd: HWND, x: i32) -> u32 {
-    let (left, right) = ends_in(hwnd);
-    wheel::percent_at(x, left, right)
+/// The button went down at (x, y).
+fn press(hwnd: HWND, (x, y): (i32, i32)) {
+    let Some(s) = shown() else {
+        return;
+    };
+    match s.layout.hit(x, y) {
+        Hit::Mute => super::osd_action(Action::ToggleMute),
+        Hit::Bar => {
+            unsafe { SetCapture(hwnd) };
+            DRAGGING.set(true);
+            super::osd_action(Action::Set(s.layout.percent_at(x, y)));
+        }
+        Hit::Nothing => {}
+    }
 }
 
-/// [`track_ends`] of the window as it is.
-fn ends_in(hwnd: HWND) -> (i32, i32) {
-    let mut rc = RECT::default();
-    let _ = unsafe { GetClientRect(hwnd, &mut rc) };
-    track_ends(rc.right, SHOWN.get().2)
-}
-
-/// The button went down at `x`: on the speaker, on the bar (at any height,
-/// the bar itself being thin) or on the number, which does nothing. The
-/// gaps beside the bar are shared with it.
-fn press(hwnd: HWND, x: i32) {
-    let (left, right) = ends_in(hwnd);
-    let gap = GAP * SHOWN.get().2 / 100 / 2;
-    if x < left - gap {
-        super::osd_action(Action::ToggleMute);
-    } else if x <= right + gap {
-        unsafe { SetCapture(hwnd) };
-        DRAGGING.set(true);
-        super::osd_action(Action::Set(percent_at(hwnd, x)));
+/// The mouse moved to (x, y) with the bar held.
+fn drag((x, y): (i32, i32)) {
+    let Some(s) = shown() else {
+        return;
+    };
+    let to = s.layout.percent_at(x, y);
+    if !matches!(s.content, Content::Level { percent, .. } if percent == to) {
+        super::osd_action(Action::Set(to));
     }
 }
 
 unsafe fn paint(hwnd: HWND) {
-    let (percent, muted, scale) = SHOWN.get();
-    let px = |v: i32| v * scale / 100;
+    let s = shown();
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(hwnd, &mut ps);
-        let mut rc = RECT::default();
-        let _ = GetClientRect(hwnd, &mut rc);
-        fill(dc, &rc, BACKGROUND);
-
-        let mid = (rc.top + rc.bottom) / 2;
-        let size = px(ICON);
-        let speaker = speaker_icon(size, muted);
-        if !speaker.is_invalid() {
-            let _ = DrawIconEx(dc, px(PAD), mid - size / 2, speaker, size, size, 0, None, DI_NORMAL);
+        if let Some(s) = s {
+            draw(dc, &s);
         }
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
 
-        let (left, right) = track_ends(rc.right, scale);
-        let half = px(TRACK).max(2) / 2;
-        let track = RECT { left, top: mid - half, right, bottom: mid + half };
-        fill(dc, &track, TRACK_EMPTY);
-        let full = RECT {
-            right: left + (right - left) * percent.min(100) as i32 / 100,
-            ..track
+unsafe fn draw(dc: HDC, s: &Shown) {
+    let l = &s.layout;
+    unsafe {
+        fill(dc, Rect::new(0, 0, l.width, l.height), BACKGROUND);
+        let (text, muted) = match &s.content {
+            Content::Level { percent, muted } => {
+                draw_level(dc, s, *percent, *muted);
+                (format!("{percent}%"), *muted)
+            }
+            Content::Message(text) => (text.clone(), false),
         };
-        fill(dc, &full, if muted { TRACK_MUTED } else { TRACK_FULL });
 
         let font = CreateFontW(
-            -px(FONT),
+            -l.font(),
             0,
             0,
             0,
@@ -343,23 +404,49 @@ unsafe fn paint(hwnd: HWND) {
         let old = SelectObject(dc, HGDIOBJ(font.0));
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, if muted { TEXT_MUTED } else { TEXT_COLOR });
-        let mut text: Vec<u16> = format!("{percent}%").encode_utf16().collect();
-        let mut area = RECT {
-            left: rc.right - px(PAD) - px(TEXT),
-            right: rc.right - px(PAD),
-            ..rc
+        let align = match l.shape {
+            Shape::Horizontal | Shape::Number => DT_RIGHT,
+            Shape::Vertical => DT_CENTER,
+            Shape::Message => DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
         };
-        DrawTextW(dc, &mut text, &mut area, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        let mut text: Vec<u16> = text.encode_utf16().collect();
+        let mut area = win_rect(l.text);
+        DrawTextW(dc, &mut text, &mut area, align | DT_VCENTER | DT_SINGLELINE);
         SelectObject(dc, old);
         let _ = DeleteObject(HGDIOBJ(font.0));
-        let _ = EndPaint(hwnd, &ps);
     }
 }
 
-unsafe fn fill(dc: windows::Win32::Graphics::Gdi::HDC, rc: &RECT, color: COLORREF) {
+/// The speaker and the bar, where the shape has them.
+unsafe fn draw_level(dc: HDC, s: &Shown, percent: u32, muted: bool) {
+    unsafe {
+        if let Some(r) = s.layout.speaker {
+            let size = r.width();
+            let speaker = speaker_icon(size, muted);
+            if !speaker.is_invalid() {
+                let _ = DrawIconEx(dc, r.left, r.top, speaker, size, size, 0, None, DI_NORMAL);
+            }
+        }
+        if let (Some(track), Some(full)) = (s.layout.track, s.layout.filled(percent)) {
+            fill(dc, track, TRACK_EMPTY);
+            fill(dc, full, if muted { TRACK_MUTED } else { colorref(s.look.settings.osd_color) });
+        }
+    }
+}
+
+/// 0xRRGGBB as a COLORREF.
+fn colorref(rgb: u32) -> COLORREF {
+    COLORREF((rgb & 0xff) << 16 | (rgb & 0xff00) | (rgb >> 16 & 0xff))
+}
+
+fn win_rect(r: Rect) -> RECT {
+    RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+unsafe fn fill(dc: HDC, rc: Rect, color: COLORREF) {
     unsafe {
         let brush = CreateSolidBrush(color);
-        FillRect(dc, rc, brush);
+        FillRect(dc, &win_rect(rc), brush);
         let _ = DeleteObject(HGDIOBJ(brush.0));
     }
 }

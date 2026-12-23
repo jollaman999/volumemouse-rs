@@ -53,8 +53,6 @@ struct App {
     accum: Accum,
     audio: Option<audio::Audio>,
     settings: Settings,
-    /// The OSD's style when last shown, for the menu to bring back.
-    osd_shown: OsdStyle,
     tray: tray::Tray,
     osd: osd::Osd,
     taskbar_created: u32,
@@ -129,14 +127,11 @@ fn start() -> Result<()> {
         RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32)?;
 
         let settings = settings::load();
-        let mut osd_shown = OsdStyle::Horizontal;
-        settings.osd_style.toggled(&mut osd_shown);
         let app = App {
             hwnd,
             accum: Accum::default(),
             audio: audio::Audio::new(hwnd).ok(),
             settings,
-            osd_shown,
             tray: tray::Tray::new(hwnd, WM_TRAY),
             osd: osd::Osd::new(instance)?,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -240,7 +235,7 @@ impl App {
         };
         match place {
             Some((bar, cursor)) if self.settings.osd_style != OsdStyle::Off => {
-                self.osd.show(bar, cursor, level.percent, level.muted);
+                self.osd.show(&self.settings, bar, cursor, level.percent, level.muted);
             }
             _ => self.osd.update(level.percent, level.muted),
         }
@@ -280,9 +275,7 @@ fn show_menu(hwnd: HWND) {
     match choice {
         tray::Choice::OpenPage => tray::open_page(),
         tray::Choice::Step(step) => update(|app| app.settings.step = step),
-        tray::Choice::ToggleOsd => update(|app| {
-            app.settings.osd_style = app.settings.osd_style.toggled(&mut app.osd_shown);
-        }),
+        tray::Choice::ToggleOsd => update(|app| app.settings.toggle_osd()),
         tray::Choice::ToggleKeepMute => update(|app| app.settings.keep_mute = !app.settings.keep_mute),
         tray::Choice::ToggleStart => settings::set_start_at_sign_in(!settings::starts_at_sign_in()),
         tray::Choice::Exit => unsafe {
