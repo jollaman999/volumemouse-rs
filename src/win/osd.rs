@@ -15,27 +15,34 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon,
-    DrawIconEx, GetCursorPos, GetWindowRect, HICON, HWND_TOPMOST, IDC_ARROW,
+    DrawIconEx, FindWindowExW, GetCursorPos, GetForegroundWindow, GetWindowRect,
+    GetWindowThreadProcessId, HICON, HWND_TOPMOST, IDC_ARROW,
     IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE,
-    RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+    RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetLayeredWindowAttributes,
     SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WindowFromPoint,
 };
-use windows::core::{Result, w};
+use windows::core::{PCWSTR, Result, w};
 
+use super::taskbar;
 use crate::config::{OsdPlace, OsdStyle, Settings};
 use crate::icon;
-use crate::osd_layout::{Content, Hit, Layout, Rect, Shape, Spot};
+use crate::osd_layout::{Content, Hit, Layout, Rect, Shape, Spot, work_beside};
 
 /// In windows-rs only behind the feature of the common controls.
 const WM_MOUSELEAVE: u32 = 0x02a3;
 
 const HIDE_TIMER: usize = 1;
+const RAISE_TIMER: usize = 2;
+/// How often the window goes back on top while it is up, in ms.
+const RAISE_EVERY: u32 = 50;
 
 /// COLORREF is 0x00BBGGRR.
 const BACKGROUND: COLORREF = COLORREF(0x0020_2020);
@@ -72,6 +79,8 @@ thread_local! {
         const { Cell::new((HICON(std::ptr::null_mut()), 0, false)) };
     /// Whether the bar is being dragged, with the mouse captured.
     static DRAGGING: Cell<bool> = const { Cell::new(false) };
+    /// The foreground window when the window was last put on top.
+    static FOREGROUND: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
 
 fn shown() -> Option<Shown> {
@@ -127,12 +136,24 @@ impl Osd {
     pub fn show(&self, settings: &Settings, taskbar: HWND, cursor: POINT, percent: u32, muted: bool) {
         let settings = *settings;
         self.put(Look { settings, taskbar, cursor }, Content::Level { percent, muted });
+        self.keep_on_top();
     }
 
     /// Shows a short text in place of the volume, in every style.
     pub fn message(&self, settings: &Settings, taskbar: HWND, cursor: POINT, text: &str) {
         let settings = *settings;
         self.put(Look { settings, taskbar, cursor }, Content::Message(text.to_string()));
+        self.keep_on_top();
+    }
+
+    /// Keeps the window over the tooltip of a tray icon, which comes later,
+    /// but not over a menu.
+    fn keep_on_top(&self) {
+        if unsafe { IsWindowVisible(self.hwnd) }.as_bool() && !menu_open() {
+            FOREGROUND.set(unsafe { GetForegroundWindow() });
+            raise(self.hwnd);
+            unsafe { SetTimer(Some(self.hwnd), RAISE_TIMER, RAISE_EVERY, None) };
+        }
     }
 
     /// Changes what the window shows and restarts its time, if it is up.
@@ -197,19 +218,15 @@ impl Osd {
 
     fn move_to(&self, layout: &Layout, (x, y): (i32, i32)) {
         let (w, h, r) = (layout.width, layout.height, layout.radius() * 2);
+        let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        if menu_open() {
+            flags |= SWP_NOZORDER;
+        }
         unsafe {
             if DRAGGING.get() {
                 let _ = ReleaseCapture();
             }
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                x,
-                y,
-                w,
-                h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, flags);
             SetWindowRgn(self.hwnd, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r)), true);
         }
     }
@@ -229,8 +246,40 @@ fn same_place(a: &Look, b: &Look) -> bool {
 fn hide(hwnd: HWND) {
     unsafe {
         let _ = KillTimer(Some(hwnd), HIDE_TIMER);
+        let _ = KillTimer(Some(hwnd), RAISE_TIMER);
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
+}
+
+fn raise(hwnd: HWND) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
+}
+
+/// Whether a menu is open. Those of the Windows 11 taskbar are told from its
+/// tooltips by the focus they take.
+fn menu_open() -> bool {
+    let thread = |hwnd: HWND| unsafe { GetWindowThreadProcessId(hwnd, None) };
+    let focused = thread(unsafe { GetForegroundWindow() });
+    visible(w!("#32768")).next().is_some()
+        || visible(w!("Xaml_WindowedPopupClass")).any(|popup| thread(popup) == focused)
+}
+
+/// The visible top-level windows of a class.
+fn visible(class: PCWSTR) -> impl Iterator<Item = HWND> {
+    let mut last = None;
+    std::iter::from_fn(move || {
+        last = Some(unsafe { FindWindowExW(None, last, class, None) }.ok()?);
+        last
+    })
+    .filter(|&hwnd| unsafe { IsWindowVisible(hwnd) }.as_bool())
+}
+
+/// Whether the user may have opened a menu since the window was put on top.
+/// To Windows 11 a tray icon's menu and its tooltip are windows of one kind.
+fn menu_may_be_open() -> bool {
+    let down = |key: u16| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
+    down(VK_LBUTTON.0) || down(VK_RBUTTON.0) || unsafe { GetForegroundWindow() } != FOREGROUND.get()
 }
 
 /// Hides the window once its time passes from now.
@@ -251,18 +300,17 @@ fn lay_out(look: &Look, shape: Shape) -> (Layout, (i32, i32)) {
     let Look { settings, taskbar, cursor } = *look;
     // Without Explorer there is no taskbar.
     let place = if taskbar.is_invalid() { OsdPlace::Bottom } else { settings.osd_place };
-    let mut bar = RECT::default();
-    let _ = unsafe { GetWindowRect(taskbar, &mut bar) };
-    let on_bar = POINT {
-        x: cursor.x.min(bar.right - 1).max(bar.left),
-        y: cursor.y.min(bar.bottom - 1).max(bar.top),
+    let (bar, bar_monitor) = bar_once_up(taskbar, cursor);
+    let info = monitor_info(cursor);
+    let (over, over_monitor) = match taskbar::at(cursor) {
+        Some(at_cursor) => bar_once_up(at_cursor, cursor),
+        None => (bar, bar_monitor),
     };
-    let spot = Spot {
-        bar: rect(bar),
-        bar_monitor: rect(monitor_info(on_bar).rcMonitor),
-        cursor: (cursor.x, cursor.y),
-        work: rect(monitor_info(cursor).rcWork),
-    };
+    let mut work = rect(info.rcWork);
+    if over_monitor == rect(info.rcMonitor) {
+        work = work_beside(work, over, over_monitor, place);
+    }
+    let spot = Spot { bar, bar_monitor, cursor: (cursor.x, cursor.y), work };
     let dpi = if place == OsdPlace::Taskbar {
         unsafe { GetDpiForWindow(taskbar) }
     } else {
@@ -272,6 +320,23 @@ fn lay_out(look: &Look, shape: Shape) -> (Layout, (i32, i32)) {
     let scale = spot.fit(place, shape, (dpi * settings.osd_size / 96) as i32);
     let layout = Layout::new(shape, scale);
     (layout, spot.place(place, &layout))
+}
+
+/// Where `taskbar` is, or comes up when it hides itself, and its monitor.
+fn bar_once_up(taskbar: HWND, cursor: POINT) -> (Rect, Rect) {
+    let mut bar = RECT::default();
+    let _ = unsafe { GetWindowRect(taskbar, &mut bar) };
+    // While hidden it may be mostly on the next monitor.
+    let on_bar = if taskbar == taskbar::main().0 {
+        POINT::default()
+    } else {
+        POINT {
+            x: cursor.x.min(bar.right - 1).max(bar.left),
+            y: cursor.y.min(bar.bottom - 1).max(bar.top),
+        }
+    };
+    let monitor = rect(monitor_info(on_bar).rcMonitor);
+    (rect(bar).moved_into(monitor), monitor)
 }
 
 fn rect(r: RECT) -> Rect {
@@ -345,6 +410,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_TIMER if wp.0 == HIDE_TIMER && (DRAGGING.get() || under_cursor(hwnd)) => LRESULT(0),
             WM_TIMER if wp.0 == HIDE_TIMER => {
                 hide(hwnd);
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == RAISE_TIMER => {
+                if menu_may_be_open() {
+                    let _ = KillTimer(Some(hwnd), RAISE_TIMER);
+                } else {
+                    raise(hwnd);
+                }
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),

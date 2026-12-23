@@ -44,6 +44,15 @@ impl Rect {
     pub fn height(&self) -> i32 {
         self.bottom - self.top
     }
+
+    /// Moved as little as it takes to be inside `area`: where a taskbar that
+    /// hides itself is once it is up.
+    pub fn moved_into(self, area: Rect) -> Rect {
+        let by = |from: i32, to: i32, low: i32, high: i32| (high - to).min(0).max(low - from);
+        let x = by(self.left, self.right, area.left, area.right);
+        let y = by(self.top, self.bottom, area.top, area.bottom);
+        Rect::new(self.left + x, self.top + y, self.right + x, self.bottom + y)
+    }
 }
 
 /// What the OSD tells the user.
@@ -195,6 +204,29 @@ enum Edge {
     Right,
 }
 
+impl Edge {
+    /// Of `bar` on the monitor `m`.
+    fn of(bar: Rect, m: Rect) -> Self {
+        if bar.width() >= bar.height() {
+            let at_top = bar.top - m.top < m.bottom - bar.bottom;
+            if at_top { Self::Top } else { Self::Bottom }
+        } else {
+            let at_left = bar.left - m.left < m.right - bar.right;
+            if at_left { Self::Left } else { Self::Right }
+        }
+    }
+}
+
+/// `work` without the taskbar where `place` puts the window at the taskbar's
+/// edge. The work area has a taskbar that hides itself in it.
+pub fn work_beside(work: Rect, bar: Rect, monitor: Rect, place: OsdPlace) -> Rect {
+    match (place, Edge::of(bar, monitor)) {
+        (OsdPlace::Bottom, Edge::Bottom) => Rect { bottom: work.bottom.min(bar.top), ..work },
+        (OsdPlace::Top, Edge::Top) => Rect { top: work.top.max(bar.bottom), ..work },
+        _ => work,
+    }
+}
+
 /// What the window is placed by, in screen pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spot {
@@ -281,14 +313,7 @@ impl Spot {
     }
 
     fn edge(&self) -> Edge {
-        let (bar, m) = (self.bar, self.bar_monitor);
-        if bar.width() >= bar.height() {
-            let at_top = bar.top - m.top < m.bottom - bar.bottom;
-            if at_top { Edge::Top } else { Edge::Bottom }
-        } else {
-            let at_left = bar.left - m.left < m.right - bar.right;
-            if at_left { Edge::Left } else { Edge::Right }
-        }
+        Edge::of(self.bar, self.bar_monitor)
     }
 }
 
@@ -486,6 +511,29 @@ mod tests {
     }
 
     #[test]
+    fn next_to_where_a_hidden_taskbar_comes_up() {
+        for m in [MONITOR, Rect::new(-1920, -300, 0, 780), Rect::new(1280, 200, 3200, 1280)] {
+            for (up, _) in bars(m, 48) {
+                assert_eq!(up.moved_into(m), up);
+                // Off the screen but for 2 pixels, or half way.
+                for off in [46, 20] {
+                    let (dx, dy) = match (up.width() > up.height(), up.left == m.left, up.top == m.top) {
+                        (true, _, at_top) => (0, if at_top { -off } else { off }),
+                        (false, at_left, _) => (if at_left { -off } else { off }, 0),
+                    };
+                    let hidden =
+                        Rect::new(up.left + dx, up.top + dy, up.right + dx, up.bottom + dy);
+                    assert_eq!(hidden.moved_into(m), up);
+                }
+            }
+        }
+        let l = Layout::new(Shape::Horizontal, 100);
+        let hidden = Rect::new(0, 798, 1280, 846).moved_into(MONITOR);
+        let s = spot(hidden, MONITOR, (1176, 799));
+        assert_eq!(s.place(OsdPlace::Taskbar, &l), (1040, 700));
+    }
+
+    #[test]
     fn centred_in_the_work_area() {
         let l = Layout::new(Shape::Horizontal, 100);
         let s = bottom((3, 780));
@@ -497,6 +545,37 @@ mod tests {
         assert_eq!(s.place(OsdPlace::Bottom, &l), (-1080, 1028));
         assert_eq!(s.place(OsdPlace::Top, &l), (-1080, 56));
         assert_eq!(s.place(OsdPlace::Center, &l), (-1080, 542));
+    }
+
+    #[test]
+    fn off_a_taskbar_that_hides_itself() {
+        let l = Layout::new(Shape::Horizontal, 100);
+        for m in [MONITOR, Rect::new(-1280, -800, 0, 0)] {
+            let [bottom, top, left, right] = bars(m, 48);
+            let at = |bar: Rect, work: Rect, place: OsdPlace| {
+                let work = work_beside(work, bar, m, place);
+                let cursor = (m.left + 640, m.top + 400);
+                let (x, y) = Spot { bar, bar_monitor: m, cursor, work }.place(place, &l);
+                (x - m.left, y - m.top)
+            };
+            // Hidden, the work area is the whole monitor.
+            assert_eq!(at(bottom.0, m, OsdPlace::Bottom), (520, 700));
+            assert_eq!(at(top.0, m, OsdPlace::Top), (520, 56));
+            // The same as beside one that stays.
+            assert_eq!(at(bottom.0, bottom.1, OsdPlace::Bottom), (520, 700));
+            assert_eq!(at(top.0, top.1, OsdPlace::Top), (520, 56));
+            // At another edge it is not in the way.
+            for (bar, _) in [top, left, right] {
+                assert_eq!(at(bar, m, OsdPlace::Bottom), (520, 748));
+            }
+            for (bar, _) in [bottom, left, right] {
+                assert_eq!(at(bar, m, OsdPlace::Top), (520, 8));
+            }
+            for (bar, _) in bars(m, 48) {
+                assert_eq!(work_beside(m, bar, m, OsdPlace::Center), m);
+                assert_eq!(work_beside(m, bar, m, OsdPlace::Taskbar), m);
+            }
+        }
     }
 
     /// Taskbars `thick` at the bottom, top, left and right of `m`, each
