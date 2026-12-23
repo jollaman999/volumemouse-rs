@@ -132,13 +132,14 @@ impl Form {
                 row(ui, slot.name(t), |ui| self.hotkey(ui, slot, missing));
             });
         }
-        // Always there, so the window keeps its height.
+        // Always there, so the window keeps its height. It is the gap to the
+        // next section too.
         let warning = self.warning().unwrap_or_else(|| " ".to_string());
         ui.colored_label(ui.visuals().error_fg_color, warning);
 
-        ui.add_space(SECTION_GAP);
         self.updates(ui);
 
+        ui.add_space(SECTION_GAP);
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             let changed = self.settings != Settings::default();
             if ui.add_enabled(changed, Button::new(t.defaults)).clicked() {
