@@ -116,6 +116,14 @@ install -Dm644 volumemouse-rs.png -t ~/.local/share/icons/hicolor/256x256/apps
 从应用程序菜单启动 volumemouse-rs。需要 glibc 2.31 或更高版本，以及 PulseAudio 或 PipeWire。面板上的扬声器
 图标提供相同的菜单和设置，设置保存在 `~/.config/volumemouse-rs`。在 GNOME 上请使用扩展。
 
+在 MATE 和 Cinnamon 上，左键打开设置，右键打开菜单。Cinnamon 需要安装软件包 `xapp-sn-watcher` 才会显示图标。
+在 MATE 上，需要先这样启用面板的设置，图标才会显示：
+
+```sh
+gsettings set org.mate.panel enable-sni-support true
+mate-panel --replace &
+```
+
 ### macOS
 
 解压 `volumemouse-rs-mac.zip`，把 `volumemouse-rs.app` 移到“应用程序”文件夹并打开。该应用未经 Apple

@@ -150,6 +150,15 @@ and PulseAudio or PipeWire. Its speaker icon in the panel has the same menu
 and settings. The settings are kept in `~/.config/volumemouse-rs`. On GNOME
 use the extension instead.
 
+On MATE and Cinnamon a left click opens the settings and a right click the
+menu. Cinnamon needs the package `xapp-sn-watcher` to show the icon. MATE shows
+it once its panel is told to:
+
+```sh
+gsettings set org.mate.panel enable-sni-support true
+mate-panel --replace &
+```
+
 ### macOS
 
 Unzip `volumemouse-rs-mac.zip`, move `volumemouse-rs.app` to Applications and

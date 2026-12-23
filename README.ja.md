@@ -131,6 +131,14 @@ install -Dm644 volumemouse-rs.png -t ~/.local/share/icons/hicolor/256x256/apps
 必要です。パネルに表示されるスピーカーのアイコンに、同じメニューと設定があります。設定は
 `~/.config/volumemouse-rs` に保存されます。GNOME では拡張機能を使ってください。
 
+MATE と Cinnamon では、左クリックで設定が、右クリックでメニューが開きます。Cinnamon でアイコンを表示するには
+`xapp-sn-watcher` パッケージが必要です。MATE では、次のようにパネルの設定を有効にすると表示されます。
+
+```sh
+gsettings set org.mate.panel enable-sni-support true
+mate-panel --replace &
+```
+
 ### macOS
 
 `volumemouse-rs-mac.zip` を展開し、`volumemouse-rs.app` をアプリケーションフォルダに移して開きます。
