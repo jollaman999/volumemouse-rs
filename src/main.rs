@@ -1,5 +1,5 @@
 //! Changes the system volume when the mouse wheel turns over the Windows
-//! taskbar or the macOS menu bar. Reads the wheel through Raw Input, so no
+//! taskbar, the macOS menu bar or the panel of a Linux desktop. Reads the wheel through Raw Input, so no
 //! global hook sits in the input path of other programs, except while the
 //! cursor is on or right next to Windows' own speaker icon, and on macOS
 //! through event monitors.
@@ -10,19 +10,19 @@ mod config;
 mod hotkey;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod icon;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mac;
 mod osd_layout;
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(any(target_os = "linux", target_os = "macos"), allow(dead_code))]
 mod outputs;
 mod text;
 #[cfg(any(windows, test))]
 mod turn;
-#[cfg(any(windows, target_os = "macos", test))]
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod ui;
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(any(target_os = "linux", target_os = "macos"), allow(dead_code))]
 mod wheel;
 #[cfg(windows)]
 mod win;
@@ -40,6 +40,10 @@ fn main() {
     } else {
         mac::run();
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    eprintln!("volumemouse-rs runs on Windows and macOS only");
+    #[cfg(target_os = "linux")]
+    if std::env::args().any(|arg| arg == "--settings") {
+        linux::open_settings();
+    } else {
+        linux::run();
+    }
 }

@@ -31,13 +31,27 @@ pub struct Form {
     pub refused: Option<Refused>,
     /// The hotkeys another program has, by place in [`Slot::ALL`].
     pub missing: [bool; Slot::ALL.len()],
+    /// Whether hotkeys can be had at all.
+    pub works: bool,
+    /// The hotkeys as the desktop has them, where those may be others.
+    pub there: [Option<String>; Slot::ALL.len()],
     /// The defaults were asked for: all of them are to be stored.
     pub restored: bool,
 }
 
 impl Form {
     pub fn new(text: &'static Text, settings: Settings, start: bool) -> Self {
-        Self { text, settings, start, waiting: None, refused: None, missing: Default::default(), restored: false }
+        Self {
+            text,
+            settings,
+            start,
+            waiting: None,
+            refused: None,
+            missing: Default::default(),
+            works: true,
+            there: Default::default(),
+            restored: false,
+        }
     }
 
     #[cfg(test)]
@@ -51,6 +65,7 @@ impl Form {
         match self.refused {
             Some(Refused::UsedBy(slot, hotkey)) => Some(format!("{}: {hotkey}", slot.name(t))),
             Some(Refused::Taken) => Some(t.hotkey_taken.to_string()),
+            None if !self.works => Some(t.no_hotkeys.to_string()),
             None => self.missing.contains(&true).then(|| t.hotkey_taken.to_string()),
         }
     }
@@ -88,7 +103,9 @@ impl Form {
         ui.add_space(SECTION_GAP);
         section(ui, t.hotkeys);
         for (slot, missing) in Slot::ALL.into_iter().zip(self.missing) {
-            row(ui, slot.name(t), |ui| self.hotkey(ui, slot, missing));
+            ui.add_enabled_ui(self.works, |ui| {
+                row(ui, slot.name(t), |ui| self.hotkey(ui, slot, missing));
+            });
         }
         // Always there, so the window keeps its height.
         let warning = self.warning().unwrap_or_else(|| " ".to_string());
@@ -111,7 +128,9 @@ impl Form {
         let mut label = RichText::new(if waits {
             self.text.press_key.to_string()
         } else {
-            hotkey.map(|h| h.to_string()).unwrap_or_default()
+            let there = self.there.iter().zip(Slot::ALL).find(|(_, s)| *s == slot);
+            let there = there.and_then(|(there, _)| there.clone());
+            hotkey.map(|h| there.unwrap_or_else(|| h.to_string())).unwrap_or_default()
         });
         if missing && !waits {
             label = label.color(ui.visuals().error_fg_color);

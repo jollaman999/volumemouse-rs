@@ -1,0 +1,12 @@
+# The toolchain `make linux` builds with: Debian 11, so the program runs on
+# glibc 2.31 and newer.
+FROM buildpack-deps:bullseye
+ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH
+RUN curl -sSf https://sh.rustup.rs | CARGO_HOME=/usr/local/cargo sh -s -- -y \
+        --profile minimal --default-toolchain stable --no-modify-path \
+    && chmod -R a+w /usr/local/rustup /usr/local/cargo \
+    && rustc --version && ldd --version | head -n1
+# The sound server's library, to link with. libsndfile1, which it needs, by
+# version: Debian 11's security updates list one that they no longer have.
+RUN apt-get update && apt-get install -y --no-install-recommends libsndfile1=1.0.31-2 libpulse-dev \
+    && rm -rf /var/lib/apt/lists/*

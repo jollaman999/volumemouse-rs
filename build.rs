@@ -5,9 +5,9 @@
 //! without its manifest.
 //!
 //! For macOS, writes what the Makefile puts in the .app next to the
-//! program: the icon and Info.plist.
+//! program: the icon and Info.plist. For Linux, the icon too, a PNG.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[allow(dead_code)]
@@ -31,6 +31,7 @@ fn main() {
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("windows") => windows(),
         Ok("macos") => macos(),
+        Ok("linux") => linux(),
         _ => {}
     }
 }
@@ -39,11 +40,33 @@ fn main() {
 /// processors.
 const MACOS_MINIMUM: &str = "11.0";
 
-fn macos() {
+/// The directory the program goes to, next to Cargo's directory "build".
+fn program_dir() -> PathBuf {
     let out = std::env::var("OUT_DIR").expect("set by cargo");
-    // The program goes next to Cargo's directory "build".
     let build = Path::new(&out).ancestors().find(|dir| dir.ends_with("build"));
-    let dir = build.and_then(Path::parent).expect("inside the target directory");
+    build.and_then(Path::parent).expect("inside the target directory").to_path_buf()
+}
+
+/// The type an .icns file has its image of 256 x 256 under, a PNG after 8
+/// bytes of type and length.
+const PNG_256: &[u8] = b"ic08";
+
+fn linux() {
+    let icns = icns::icns(|size| icon::speaker(size, ICON_RGB));
+    let mut rest = &icns[8..];
+    while let Some((kind, len)) = rest.split_at_checked(4).filter(|(_, r)| r.len() >= 4) {
+        let len = u32::from_be_bytes(len[..4].try_into().expect("4 bytes")) as usize;
+        if kind == PNG_256 {
+            std::fs::write(program_dir().join("volumemouse-rs.png"), &rest[8..len]).expect("write the icon");
+            return;
+        }
+        rest = &rest[len..];
+    }
+    panic!("no image of 256 x 256");
+}
+
+fn macos() {
+    let dir = program_dir();
     let icns = icns::icns(|size| icon::speaker(size, ICON_RGB));
     std::fs::write(dir.join("volumemouse-rs.icns"), icns).expect("write the icon");
     std::fs::write(dir.join("Info.plist"), info_plist()).expect("write Info.plist");

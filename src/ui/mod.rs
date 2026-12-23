@@ -27,6 +27,9 @@ pub trait Host {
     fn save(&self, settings: &Settings);
     fn starts_at_sign_in(&self) -> bool;
     fn set_start_at_sign_in(&self, on: bool);
+    /// The events the window is about to handle, before [`Host::key_down`]
+    /// is asked at a frame.
+    fn told(&self, _events: &[egui::Event]) {}
     /// Whether the key of a Windows virtual-key code is down, or was since
     /// the last call.
     fn key_down(&self, vk: u16) -> bool;
@@ -35,6 +38,16 @@ pub trait Host {
     /// The hotkeys the running program could not take as another program
     /// has them, by place in [`keys::Slot::ALL`].
     fn hotkeys_missing(&self) -> [bool; 5];
+    /// Whether the desktop has hotkeys for programs at all.
+    fn hotkeys_work(&self) -> bool {
+        true
+    }
+    /// The hotkeys as the desktop has them, by place in [`keys::Slot::ALL`],
+    /// where the user can change them there too. None for one as it is set
+    /// here.
+    fn hotkeys_there(&self) -> [Option<String>; 5] {
+        Default::default()
+    }
     /// Has the running program let go of its hotkeys while a field waits
     /// for a key. Said again every [`READ_EVERY`]: it takes them back by
     /// itself once that stops.
@@ -88,6 +101,7 @@ pub fn run(host: &dyn Host) -> Result<(), String> {
     for renderer in RENDERERS {
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
+                .with_app_id("volumemouse-rs")
                 .with_inner_size([WIDTH, height])
                 .with_resizable(false)
                 .with_maximize_button(false)
@@ -268,6 +282,8 @@ impl<'a> Window<'a> {
             self.stored = (self.host.load(), self.host.starts_at_sign_in());
             (self.form.settings, self.form.start) = self.stored;
             self.form.missing = self.host.hotkeys_missing();
+            self.form.works = self.host.hotkeys_work();
+            self.form.there = self.host.hotkeys_there();
             self.read_at = now;
             before != (self.stored, self.form.missing)
         } else {
@@ -394,6 +410,7 @@ impl eframe::App for Window<'_> {
     /// Keeps the keys meant for a hotkey from moving the focus or pressing
     /// a button.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.host.told(&input.events);
         if self.form.waiting.is_some() {
             input.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
         }
@@ -762,6 +779,16 @@ mod tests {
         assert_eq!(line_gap(&font_file(0, 0, 1024), 0), None);
         assert_eq!(line_gap(b"ttcf\0\x01\0\0\0\0\0\x01\xff\xff\xff\xff", 0), None);
         assert_eq!(line_gap(&[0xff; 64], 0), None);
+    }
+
+    #[test]
+    fn a_desktop_without_hotkeys_is_told_of() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        w.form.works = false;
+        assert_eq!(w.form.warning().as_deref(), Some(w.form.text().no_hotkeys));
+        w.sync(READ_EVERY, false);
+        assert_eq!(w.form.warning(), None);
     }
 
     #[test]
