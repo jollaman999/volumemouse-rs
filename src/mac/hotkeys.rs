@@ -338,6 +338,6 @@ fn read_symbolic(hotkey: &CFDictionary<CFString, CFType>) -> Option<(u32, u32)> 
     let number = |name| get(name)?.downcast::<CFNumber>().ok()?.as_i64();
     let on = get("kHISymbolicHotKeyEnabled")?.downcast::<CFBoolean>().ok()?.as_bool();
     let code = u32::try_from(number("kHISymbolicHotKeyCode")?).ok()?;
-    let modifiers = number("kHISymbolicHotKeyModifiers")? as u32 & keys::MODIFIERS;
-    on.then_some((code, modifiers))
+    let modifiers = number("kHISymbolicHotKeyModifiers")? as u32;
+    if on { keys::symbolic(code, modifiers) } else { None }
 }

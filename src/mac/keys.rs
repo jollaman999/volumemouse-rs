@@ -7,7 +7,10 @@ const COMMAND: u32 = 0x100;
 const SHIFT: u32 = 0x200;
 const OPTION: u32 = 0x800;
 const CONTROL: u32 = 0x1000;
-pub const MODIFIERS: u32 = COMMAND | SHIFT | OPTION | CONTROL;
+const MODIFIERS: u32 = COMMAND | SHIFT | OPTION | CONTROL;
+/// The Globe key. Also told of each key that a small keyboard has only
+/// together with it, such as an arrow or an F key.
+const FN: u32 = 0x20000;
 
 /// Windows virtual-key codes with the key codes of a Mac (kVK_ in Carbon's
 /// Events.h), which stand for a place on the keyboard. A Mac has no Insert;
@@ -111,6 +114,20 @@ pub fn carbon(hotkey: Hotkey) -> Option<(u32, u32)> {
     Some((u32::from(key_code(hotkey.vk)?), modifiers))
 }
 
+/// The key code and Carbon modifiers a shortcut of macOS takes from the
+/// hotkeys, None for one that needs the Globe key, which no hotkey has.
+pub fn symbolic(code: u32, modifiers: u32) -> Option<(u32, u32)> {
+    let held = modifiers & MODIFIERS;
+    let globe = modifiers & FN != 0
+        && match CODES.iter().find(|(_, c)| u32::from(*c) == code) {
+            // An arrow alone is never a shortcut of macOS, F11 alone is.
+            Some((0x25..=0x28, _)) => held == 0,
+            Some((0x21..=0x24 | 0x2d | 0x2e | 0x70..=0x87, _)) => false,
+            _ => true,
+        };
+    (!globe).then_some((code, held))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +144,20 @@ mod tests {
         assert_eq!(code("F20"), Some((90, 0)));
         assert_eq!(code("Ctrl+]"), Some((30, 0x1000)));
         assert_eq!(code("Alt+0"), Some((29, 0x800)));
+    }
+
+    /// As macOS 15 and 26 list them.
+    #[test]
+    fn shortcuts_of_the_system() {
+        // Globe with an arrow, A, Shift+A and Ctrl+F.
+        for (code, modifiers) in [(0x7e, 0x20000), (0x7b, 0x20000), (0, 0x20000), (0, 0x20200), (3, 0x21000)] {
+            assert_eq!(symbolic(code, modifiers), None);
+        }
+        assert_eq!(symbolic(0x7e, 0x21000), code("Ctrl+Up"));
+        assert_eq!(symbolic(0x7b, 0x21200), code("Ctrl+Shift+Left"));
+        assert_eq!(symbolic(0x67, 0x20000), code("F11"));
+        assert_eq!(symbolic(0x76, 0x21000), code("Ctrl+F4"));
+        assert_eq!(symbolic(0x31, 0x100), code("Cmd+Space"));
     }
 
     #[test]
