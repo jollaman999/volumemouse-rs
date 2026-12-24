@@ -5,7 +5,7 @@
 <p align="center"><a href="README.md">English</a> | <a href="README.ko.md">한국어</a> | <a href="README.ja.md">日本語</a> | 简体中文</p>
 
 <p align="center">
-  <img src="docs/demo.gif" alt="在任务栏上滚动滚轮调节音量，上方显示小音量条；拖动音量条设置音量，点击扬声器静音和取消静音；在设置中将样式改为竖条，再改为仅数字" width="640" />
+  <img src="docs/demo.gif" alt="在任务栏上滚动滚轮调节音量，上方显示小音量条；拖动音量条设置音量，点击扬声器静音和取消静音；在设置中将样式改为竖条，背景改为深色半透明，再将主题改为深色" width="640" />
 </p>
 
 将光标放在任务栏（任意显示器）上滚动滚轮，系统音量就会升高或降低。在其他位置滚动滚轮不受影响。
