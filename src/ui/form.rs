@@ -77,6 +77,8 @@ pub struct Form {
     pub works: bool,
     /// Whether the wheel can be had anywhere on the screen.
     pub wheel_works: bool,
+    /// See [`super::Host::system_osd_dark`].
+    pub system_osd_dark: Option<bool>,
     /// The hotkeys as the desktop has them, where those may be others.
     pub there: [Option<String>; Slot::ALL.len()],
     /// The defaults were asked for: all of them are to be stored.
@@ -105,6 +107,7 @@ impl Form {
             wheel_missing: false,
             works: true,
             wheel_works: true,
+            system_osd_dark: None,
             there: Default::default(),
             restored: false,
             listed: false,
@@ -238,7 +241,9 @@ impl Form {
     fn osd(&mut self, ui: &mut Ui) {
         let t = self.text;
         let s = &mut self.settings;
-        preview::show(ui, s, &mut self.sample, t.style_off);
+        let system = self.system_osd_dark.filter(|_| s.theme == Theme::System);
+        let dark = system.unwrap_or(ui.visuals().dark_mode);
+        preview::show(ui, s, dark, &mut self.sample, t.style_off);
         ui.add_space(CARD_GAP);
         card(ui, |ui| {
             let mut style = s.osd_style;
@@ -279,7 +284,7 @@ impl Form {
                     if look::pick(ui, s.osd_back.is_none(), t.osd_back_theme, pill).clicked() {
                         s.osd_back = None;
                     }
-                    let start = Colors::new(ui.visuals().dark_mode, None).back;
+                    let start = Colors::new(dark, None).back;
                     let chosen = swatches(ui, "back", s.osd_back, start, &BACK_COLORS, t.other_color);
                     s.osd_back = chosen.or(s.osd_back);
                 });

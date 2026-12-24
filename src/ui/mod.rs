@@ -70,6 +70,11 @@ pub trait Host {
     fn wheel_missing(&self) -> bool {
         false
     }
+    /// Whether the volume window is dark when the theme follows the system,
+    /// where that is not what windows such as this one go by.
+    fn system_osd_dark(&self) -> Option<bool> {
+        None
+    }
     /// Whether programs can have the wheel anywhere on the screen.
     fn wheel_works(&self) -> bool {
         true
@@ -400,6 +405,7 @@ impl<'a> Window<'a> {
         let mut form = Form::new(text::of(drawn.shown), stored.0, stored.1);
         form.no_font.clone_from(&drawn.no_font);
         form.wheel_works = host.wheel_works();
+        form.system_osd_dark = host.system_osd_dark();
         Self {
             host,
             form,
@@ -524,20 +530,26 @@ impl<'a> Window<'a> {
             }
             false
         } else if now - self.read_at >= READ_EVERY {
-            let form = &self.form;
-            let before = (self.stored, form.missing, form.wheel_missing, form.works, form.there.clone());
+            let before = self.known();
             self.stored = (self.host.load(), self.host.starts_at_sign_in());
             (self.form.settings, self.form.start) = self.stored;
             self.form.missing = self.host.hotkeys_missing();
             self.form.wheel_missing = self.host.wheel_missing();
             self.form.works = self.host.hotkeys_work();
             self.form.there = self.host.hotkeys_there();
+            self.form.system_osd_dark = self.host.system_osd_dark();
             self.read_at = now;
-            let form = &self.form;
-            before != (self.stored, form.missing, form.wheel_missing, form.works, form.there.clone())
+            before != self.known()
         } else {
             false
         }
+    }
+
+    /// What [`Window::sync`] reads again, to tell whether any of it changed.
+    fn known(&self) -> impl PartialEq + use<'a> {
+        let form = &self.form;
+        let hotkeys = (form.missing, form.wheel_missing, form.works, form.there.clone());
+        (self.stored, hotkeys, form.system_osd_dark)
     }
 
     /// How long until [`Window::sync`] has something to do, in seconds. A
@@ -806,6 +818,7 @@ mod tests {
 
     #[derive(Default)]
     struct Fake {
+        osd_dark: Cell<Option<bool>>,
         settings: Cell<Option<Settings>>,
         start: Cell<bool>,
         saves: Cell<u32>,
@@ -856,6 +869,9 @@ mod tests {
         }
         fn wheel_missing(&self) -> bool {
             self.wheel_missing.get()
+        }
+        fn system_osd_dark(&self) -> Option<bool> {
+            self.osd_dark.get()
         }
         fn button_down(&self) -> bool {
             self.held.get()
@@ -1190,6 +1206,18 @@ mod tests {
         host.missing.set([false; 5]);
         assert!(w.sync(READ_EVERY * 2.0, false));
         assert_eq!(w.form.warning(), None);
+    }
+
+    #[test]
+    fn a_change_of_the_volume_windows_theme_is_shown() {
+        let host = Fake::default();
+        host.osd_dark.set(Some(true));
+        let mut w = window(&host);
+        assert_eq!(w.form.system_osd_dark, Some(true));
+        assert!(!w.sync(READ_EVERY, false));
+        host.osd_dark.set(Some(false));
+        assert!(w.sync(READ_EVERY * 2.0, false));
+        assert_eq!(w.form.system_osd_dark, Some(false));
     }
 
     /// A font file with only the tables looked at, starting `at` bytes into

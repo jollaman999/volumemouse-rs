@@ -34,8 +34,9 @@ fn scale(style: OsdStyle, size: u32) -> f32 {
     egui::remap_clamp(size as f32, min..=max, least..=most)
 }
 
-/// `off` is what to say when no volume is shown.
-pub fn show(ui: &mut Ui, s: &Settings, sample: &mut Sample, off: &str) {
+/// `dark` is the volume window's theme, `off` what to say when no volume is
+/// shown.
+pub fn show(ui: &mut Ui, s: &Settings, dark: bool, sample: &mut Sample, off: &str) {
     let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     let picture = RectShape::filled(area, ROUNDING, Color32::WHITE).with_texture(picture(ui).id(), whole);
@@ -74,7 +75,7 @@ pub fn show(ui: &mut Ui, s: &Settings, sample: &mut Sample, off: &str) {
         }
     }
 
-    let c = Colors::new(ui.visuals().dark_mode, s.osd_back);
+    let c = Colors::new(dark, s.osd_back);
     let part = s.osd_opacity as f32 / 100.0;
     let radius = layout.radius() as f32 / pixels;
     let edge = Stroke::new(1.0, look::color32(c.edge).gamma_multiply(part));

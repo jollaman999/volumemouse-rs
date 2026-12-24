@@ -305,6 +305,11 @@ impl Host for Windows {
         }
     }
 
+    /// The volume window goes by the taskbar, not by the apps' theme.
+    fn system_osd_dark(&self) -> Option<bool> {
+        Some(!light_taskbar())
+    }
+
     fn wheel_set(&self) {
         wheel::mask();
     }
