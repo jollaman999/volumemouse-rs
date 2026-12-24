@@ -16,7 +16,7 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::OsdEvent;
-use super::draw::{Image, Painter};
+use super::draw::{Image, Paint, Painter};
 use super::panel::{WHEEL_DOWN, WHEEL_UP};
 use super::x11::{Result, X11};
 use crate::config::{OsdPlace, OsdStyle, Settings};
@@ -48,6 +48,8 @@ pub struct Osd {
     window: Window,
     depth: u8,
     painter: Painter,
+    /// Whether the desktop is dark.
+    dark: bool,
     /// None while the window is hidden.
     shown: Option<Shown>,
     /// Whether the bar is being dragged.
@@ -79,7 +81,7 @@ impl Osd {
         x.conn.change_property8(PropMode::REPLACE, window, AtomEnum::WM_NAME, AtomEnum::STRING, name)?;
         let class = b"volumemouse-rs\0volumemouse-rs\0";
         x.conn.change_property8(PropMode::REPLACE, window, AtomEnum::WM_CLASS, AtomEnum::STRING, class)?;
-        Ok(Self { window, depth, painter, shown: None, dragging: false, hide_at: None })
+        Ok(Self { window, depth, painter, dark: false, shown: None, dragging: false, hide_at: None })
     }
 
     /// Shows `content` for the time in `settings`, next to the panel `bar`
@@ -101,6 +103,14 @@ impl Osd {
     /// Draws with other fonts from the next time on.
     pub fn use_fonts(&mut self, fonts: &[FontFile]) {
         self.painter = Painter::new(fonts);
+    }
+
+    /// Draws for a dark or a light desktop, at once if the window is up.
+    pub fn set_dark(&mut self, x: &X11, dark: bool) {
+        if std::mem::replace(&mut self.dark, dark) != dark {
+            self.paint(x);
+            let _ = x.conn.flush();
+        }
     }
 
     /// Takes on changed settings if the window is up, after a drag if there
@@ -166,15 +176,21 @@ impl Osd {
 
     fn paint(&mut self, x: &X11) {
         if let Some(s) = &self.shown {
-            let image = self.painter.image(&s.layout, &s.content, s.look.settings.osd_color);
+            let paint = Paint::new(&s.look.settings, self.dark);
+            let clear = self.depth == 32 && x.composited();
+            let paint = if clear { paint } else { paint.solid() };
+            let mut image = self.painter.image(&s.layout, &s.content, &paint);
+            if !clear {
+                image.harden();
+            }
             // The connection's end is told elsewhere.
-            let _ = self.put_image(x, &image);
+            let _ = self.put_image(x, &image, clear);
         }
     }
 
     /// Makes `image` the window's background, so that the X server draws it
-    /// again by itself.
-    fn put_image(&self, x: &X11, image: &Image) -> Result<()> {
+    /// again by itself. `clear` tells whether it may be see-through.
+    fn put_image(&self, x: &X11, image: &Image, clear: bool) -> Result<()> {
         let (width, height) = (image.width as u16, image.height as u16);
         let (pixmap, gc) = (x.conn.generate_id()?, x.conn.generate_id()?);
         x.conn.create_pixmap(self.depth, pixmap, self.window, width, height)?;
@@ -200,7 +216,7 @@ impl Osd {
                 part,
             )?;
         }
-        self.cut(x, image)?;
+        self.cut(x, image, clear)?;
         let aux = ChangeWindowAttributesAux::new().background_pixmap(pixmap);
         x.conn.change_window_attributes(self.window, &aux)?;
         x.conn.clear_area(false, self.window, 0, 0, 0, 0)?;
@@ -211,11 +227,11 @@ impl Osd {
 
     /// Without a compositor the see-through corners would be black: cuts
     /// them off.
-    fn cut(&self, x: &X11, image: &Image) -> Result<()> {
+    fn cut(&self, x: &X11, image: &Image, clear: bool) -> Result<()> {
         if x.conn.extension_information(shape::X11_EXTENSION_NAME)?.is_none() {
             return Ok(());
         }
-        if self.depth == 32 && x.composited() {
+        if clear {
             x.conn.shape_mask(shape::SO::SET, shape::SK::BOUNDING, self.window, 0, 0, x11rb::NONE)?;
             return Ok(());
         }

@@ -45,7 +45,7 @@ use smithay_client_toolkit::{
     delegate_seat, delegate_shm, registry_handlers,
 };
 
-use super::draw::Painter;
+use super::draw::{Paint, Painter};
 use super::{Event, OsdEvent};
 use crate::config::{OsdPlace, OsdStyle, Settings};
 use crate::osd_layout::{Content, Hit, Layout, Rect, Shape, Spot};
@@ -62,6 +62,7 @@ enum Command {
     Update(Content),
     Follow(Settings),
     UseFonts(Vec<FontFile>),
+    SetDark(bool),
 }
 
 /// The window, which lives in a thread of its own.
@@ -107,6 +108,7 @@ impl Osd {
                         timers: l.handle(),
                         pointer: None,
                         painter: Painter::new(&fonts),
+                        dark: false,
                         events,
                         shown: None,
                         timer: None,
@@ -137,6 +139,11 @@ impl Osd {
     /// Draws with other fonts from the next time on.
     pub fn use_fonts(&self, fonts: Vec<FontFile>) {
         let _ = self.commands.send(Command::UseFonts(fonts));
+    }
+
+    /// Draws for a dark or a light desktop, at once if the window is up.
+    pub fn set_dark(&self, dark: bool) {
+        let _ = self.commands.send(Command::SetDark(dark));
     }
 
     /// Takes on changed settings if the window is up, after a drag if there
@@ -223,6 +230,8 @@ struct State {
     timers: LoopHandle<'static, State>,
     pointer: Option<ThemedPointer>,
     painter: Painter,
+    /// Whether the desktop is dark.
+    dark: bool,
     events: Sender<Event>,
     shown: Option<Shown>,
     timer: Option<RegistrationToken>,
@@ -239,6 +248,11 @@ impl State {
             }
             Command::Follow(settings) => self.follow(settings),
             Command::UseFonts(fonts) => self.painter = Painter::new(&fonts),
+            Command::SetDark(dark) => {
+                if std::mem::replace(&mut self.dark, dark) != dark {
+                    self.draw();
+                }
+            }
         }
     }
 
@@ -377,7 +391,7 @@ impl State {
             return;
         };
         let layout = scaled(&s.layout, s.size, s.scale);
-        let image = self.painter.image(&layout, &s.content, s.settings.osd_color);
+        let image = self.painter.image(&layout, &s.content, &Paint::new(&s.settings, self.dark));
         let (w, h) = (image.width as i32, image.height as i32);
         let format = wl_shm::Format::Argb8888;
         let (buffer, canvas) = match self.pool.create_buffer(w, h, w * 4, format) {

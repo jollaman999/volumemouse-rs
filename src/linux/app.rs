@@ -17,7 +17,7 @@ use super::panel::{Panels, WHEEL_DOWN, WHEEL_UP};
 use super::settings::{self, Request};
 use super::tray::{Choice, Offer, Tray, View};
 use super::x11::{self, X11};
-use super::{Event, OsdEvent, fonts, language, portal, text, wayland};
+use super::{Event, OsdEvent, fonts, language, portal, text, theme, wayland};
 use crate::config::Settings;
 use crate::lang::Lang;
 use crate::osd_layout::{Content, Rect};
@@ -118,6 +118,12 @@ pub fn run() {
     let (starts, outputs) = (settings::starts_at_sign_in(), audio.outputs());
     let view = View { settings, starts, outputs, offer: Offer::None, failed: false };
     settings::listen(events.clone());
+    theme::watch({
+        let events = events.clone();
+        move |dark| {
+            let _ = events.send(Event::Dark(dark));
+        }
+    });
     let updates = Watch::start(settings::Updates, {
         let events = events.clone();
         move |event| {
@@ -219,6 +225,15 @@ impl Desktop {
         match self {
             Self::X11(s) => s.osd.use_fonts(&fonts),
             Self::Wayland { osd: Some(osd), .. } => osd.use_fonts(fonts),
+            Self::Wayland { .. } => {}
+        }
+    }
+
+    /// Has the volume window drawn for a dark or a light desktop.
+    fn set_dark(&mut self, dark: bool) {
+        match self {
+            Self::X11(s) => s.osd.set_dark(&s.x, dark),
+            Self::Wayland { osd: Some(osd), .. } => osd.set_dark(dark),
             Self::Wayland { .. } => {}
         }
     }
@@ -328,6 +343,7 @@ impl App {
         match event {
             Event::X11(event) => self.x11(event),
             Event::Quit => self.runs = false,
+            Event::Dark(dark) => self.desktop.set_dark(dark),
             Event::Audio => {
                 self.audio.heard();
                 self.look_at.get_or_insert(Instant::now() + SETTLE);

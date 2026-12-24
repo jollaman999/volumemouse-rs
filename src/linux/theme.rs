@@ -1,5 +1,5 @@
-//! Light or dark for the settings window, as the desktop has it. The window
-//! system does not tell egui, so the desktop portal is asked. Where that has
+//! Light or dark, as the desktop has it, for the settings window and the
+//! volume window. The window system does not tell, so the desktop portal is asked. Where that has
 //! no answer or no preference, as in Xfce, the GTK theme's name tells.
 
 use std::sync::{Arc, Mutex};
@@ -24,7 +24,19 @@ const COLOR_SCHEME: &str = "color-scheme";
 
 /// Draws `ctx` light or dark as the desktop is, now and after each change.
 pub fn follow(ctx: &egui::Context) {
-    let desktop = Arc::new(Desktop { ctx: ctx.clone(), known: Mutex::default() });
+    let ctx = ctx.clone();
+    watch(move |dark| {
+        let theme = if dark { egui::Theme::Dark } else { egui::Theme::Light };
+        // For a window that is told of none, as winit's are.
+        ctx.options_mut(|o| o.fallback_theme = theme);
+        ctx.request_repaint();
+    });
+}
+
+/// Calls `tell` with whether the desktop is dark, once before it returns and
+/// from other threads after each change. They sleep in between.
+pub fn watch(tell: impl Fn(bool) + Send + Sync + 'static) {
+    let desktop = Arc::new(Desktop { tell, known: Mutex::default() });
     let x = if settings::is_wayland() { None } else { XSettings::connect().ok() };
     // Before the first frame, which would be in the wrong colors otherwise.
     desktop.set_gtk(x.as_ref().and_then(XSettings::theme));
@@ -44,12 +56,12 @@ struct Known {
     gtk_dark: bool,
 }
 
-struct Desktop {
-    ctx: egui::Context,
+struct Desktop<T> {
+    tell: T,
     known: Mutex<Known>,
 }
 
-impl Desktop {
+impl<T: Fn(bool)> Desktop<T> {
     /// `name` is the theme as the settings daemon has it.
     fn set_gtk(&self, name: Option<String>) {
         let ini = settings::config_dir().map(|dir| dir.join("gtk-3.0/settings.ini"));
@@ -66,21 +78,17 @@ impl Desktop {
         // Held on, so that two changes at once end with the later one.
         let mut known = self.known.lock().unwrap();
         change(&mut known);
-        let theme = theme(known.scheme, known.gtk_dark);
-        // For a window that is told of none, as winit's are.
-        self.ctx.options_mut(|o| o.fallback_theme = theme);
-        self.ctx.request_repaint();
+        (self.tell)(is_dark(known.scheme, known.gtk_dark));
     }
 }
 
-/// The theme for the portal's color-scheme: 1 is dark, 2 light, and 0 no
-/// preference.
-fn theme(scheme: Option<u32>, gtk_dark: bool) -> egui::Theme {
+/// Whether the desktop is dark, for the portal's color-scheme: 1 is dark, 2
+/// light, and 0 no preference.
+fn is_dark(scheme: Option<u32>, gtk_dark: bool) -> bool {
     match scheme {
-        Some(1) => egui::Theme::Dark,
-        Some(2) => egui::Theme::Light,
-        _ if gtk_dark => egui::Theme::Dark,
-        _ => egui::Theme::Light,
+        Some(1) => true,
+        Some(2) => false,
+        _ => gtk_dark,
     }
 }
 
@@ -246,16 +254,15 @@ mod tests {
 
     #[test]
     fn the_portal_comes_before_gtk() {
-        use egui::Theme::{Dark, Light};
         for (scheme, gtk_dark, wanted) in [
-            (Some(1), false, Dark),
-            (Some(2), true, Light),
-            (Some(0), false, Light),
-            (Some(0), true, Dark),
-            (None, false, Light),
-            (None, true, Dark),
+            (Some(1), false, true),
+            (Some(2), true, false),
+            (Some(0), false, false),
+            (Some(0), true, true),
+            (None, false, false),
+            (None, true, true),
         ] {
-            assert_eq!(theme(scheme, gtk_dark), wanted, "{scheme:?} {gtk_dark}");
+            assert_eq!(is_dark(scheme, gtk_dark), wanted, "{scheme:?} {gtk_dark}");
         }
     }
 

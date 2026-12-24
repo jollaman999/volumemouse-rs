@@ -39,6 +39,8 @@ pub enum Event {
     X11(x11rb::protocol::Event),
     /// The session the program shows in ended.
     Quit,
+    /// Whether the desktop is dark, at the start and after each change.
+    Dark(bool),
     /// Something changed at the sound server, or it went away.
     Audio,
     /// The wheel turned over the tray icon, 120 for a notch up.
