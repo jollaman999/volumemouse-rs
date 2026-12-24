@@ -15,6 +15,9 @@ pub const OSD_SIZE_RANGE: RangeInclusive<u32> = 75..=200;
 pub const OSD_MS_RANGE: RangeInclusive<u32> = 500..=5000;
 /// The choices of hours between two looks for a new version.
 pub const UPDATE_HOURS: [u32; 5] = [1, 6, 12, 24, 168];
+/// How much of the OSD's background shows, in percent. Under 20 the text
+/// would stand on whatever is behind the window.
+pub const OSD_OPACITY_RANGE: RangeInclusive<u32> = 20..=100;
 const COLOR_RANGE: RangeInclusive<u32> = 0..=0xff_ffff;
 
 /// What the OSD draws. The numbers are the stored ones.
@@ -44,6 +47,20 @@ impl OsdPlace {
     pub const ALL: [Self; 4] = [Self::Taskbar, Self::Bottom, Self::Top, Self::Center];
 }
 
+/// The colors of the settings window and the OSD. The numbers are the stored
+/// ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Theme {
+    /// Light or dark as the OS is.
+    System = 0,
+    Light = 1,
+    Dark = 2,
+}
+
+impl Theme {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// Percent per wheel notch.
@@ -63,6 +80,11 @@ pub struct Settings {
     pub osd_ms: u32,
     /// The bar's color, 0xRRGGBB.
     pub osd_color: u32,
+    /// The OSD's background, 0xRRGGBB. None for that of the theme.
+    pub osd_back: Option<u32>,
+    /// Percent, of the background alone.
+    pub osd_opacity: u32,
+    pub theme: Theme,
     pub hot_up: Option<Hotkey>,
     pub hot_down: Option<Hotkey>,
     pub hot_mute: Option<Hotkey>,
@@ -88,6 +110,9 @@ impl Default for Settings {
             osd_size: 100,
             osd_ms: 1200,
             osd_color: 0x0078d4,
+            osd_back: None,
+            osd_opacity: 92,
+            theme: Theme::System,
             hot_up: None,
             hot_down: None,
             hot_mute: None,
@@ -145,6 +170,11 @@ impl Settings {
             osd_size: within("OsdSize", OSD_SIZE_RANGE, default.osd_size),
             osd_ms: within("OsdMs", OSD_MS_RANGE, default.osd_ms),
             osd_color: within("OsdColor", COLOR_RANGE, default.osd_color),
+            osd_back: text("OsdBack").and_then(|t| parse_color(&t)),
+            osd_opacity: within("OsdOpacity", OSD_OPACITY_RANGE, default.osd_opacity),
+            theme: number("Theme")
+                .and_then(|v| Theme::ALL.get(v as usize).copied())
+                .unwrap_or(default.theme),
             hot_up: hotkey("HotUp"),
             hot_down: hotkey("HotDown"),
             hot_mute: hotkey("HotMute"),
@@ -159,7 +189,7 @@ impl Settings {
     }
 
     /// Every setting by name, for a store to keep.
-    pub fn values(&self) -> [(&'static str, Value); 17] {
+    pub fn values(&self) -> [(&'static str, Value); 20] {
         let hotkey = |h: Option<Hotkey>| Value::Text(h.map(|h| h.to_string()).unwrap_or_default());
         [
             ("Step", Value::Number(self.step)),
@@ -179,6 +209,10 @@ impl Settings {
             ("Language", Value::Text(self.language.map_or("", Lang::code).to_string())),
             ("UpdateCheck", Value::Number(u32::from(self.update_check))),
             ("UpdateHours", Value::Number(self.update_hours)),
+            // A text, which unlike a number can say that there is none.
+            ("OsdBack", Value::Text(self.osd_back.map(color_text).unwrap_or_default())),
+            ("OsdOpacity", Value::Number(self.osd_opacity)),
+            ("Theme", Value::Number(self.theme as u32)),
         ]
     }
 
@@ -193,6 +227,19 @@ impl Settings {
     pub fn toggle_osd(&mut self) {
         self.set_osd_style(if self.osd_style == OsdStyle::Off { self.osd_last } else { OsdStyle::Off });
     }
+}
+
+/// A color as RRGGBB.
+pub fn color_text(rgb: u32) -> String {
+    format!("{rgb:06X}")
+}
+
+/// Reads [`color_text`], also with the # that is mostly put before it.
+pub fn parse_color(text: &str) -> Option<u32> {
+    let text = text.trim();
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    let valid = digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit());
+    valid.then(|| u32::from_str_radix(digits, 16).ok())?
 }
 
 #[cfg(test)]
@@ -226,6 +273,7 @@ mod tests {
         assert_eq!((s.osd_size, s.osd_ms, s.osd_color), (100, 1200, 0x0078d4));
         assert_eq!(s.hot_up, None);
         assert_eq!((s.update_check, s.update_hours), (true, 6));
+        assert_eq!((s.theme, s.osd_back, s.osd_opacity), (Theme::System, None, 92));
     }
 
     #[test]
@@ -240,6 +288,9 @@ mod tests {
             osd_size: 150,
             osd_ms: 3000,
             osd_color: 0xff8000,
+            osd_back: Some(0x0000ff),
+            osd_opacity: 45,
+            theme: Theme::Dark,
             hot_up: Hotkey::parse("Ctrl+Alt+Up"),
             hot_down: Hotkey::parse("Ctrl+Alt+Down"),
             hot_mute: Hotkey::parse("F9"),
@@ -275,12 +326,13 @@ mod tests {
 
     #[test]
     fn range_ends() {
-        let cases: [(&str, u32, u32, u32, fn(&Settings) -> u32); 5] = [
+        let cases: [(&str, u32, u32, u32, fn(&Settings) -> u32); 6] = [
             ("Step", 1, 20, 2, |s| s.step),
             ("MaxVolume", 10, 100, 100, |s| s.max_volume),
             ("OsdSize", 75, 200, 100, |s| s.osd_size),
             ("OsdMs", 500, 5000, 1200, |s| s.osd_ms),
             ("OsdColor", 0, 0xff_ffff, 0x0078d4, |s| s.osd_color),
+            ("OsdOpacity", 20, 100, 92, |s| s.osd_opacity),
         ];
         for (name, min, max, default, get) in cases {
             assert_eq!(get(&read_number(name, min)), min, "{name}");
@@ -295,6 +347,70 @@ mod tests {
         assert_eq!(read_number("OsdPlace", 4).osd_place, OsdPlace::Taskbar);
         assert!(!read_number("KeepMute", 0).keep_mute);
         assert!(read_number("KeepMute", 2).keep_mute);
+    }
+
+    #[test]
+    fn a_background_is_a_color_or_none() {
+        for (text, color) in [
+            ("000000", Some(0)),
+            ("ffFFff", Some(0xff_ffff)),
+            ("#1E293B", Some(0x1e293b)),
+            ("", None),
+            ("12345", None),
+            ("1234567", None),
+            ("+12345", None),
+            ("12345g", None),
+        ] {
+            assert_eq!(read(&[("OsdBack", Value::Text(text.into()))]).osd_back, color, "{text}");
+        }
+        assert_eq!(read_number("OsdBack", 0x202020).osd_back, None);
+        // None is stored too, or the color before would stay in the store.
+        let stored = |back| {
+            let values = Settings { osd_back: back, ..Settings::default() }.values();
+            values.into_iter().find(|(name, _)| *name == "OsdBack").unwrap().1
+        };
+        assert_eq!(stored(None), Value::Text(String::new()));
+        assert_eq!(stored(Some(0x00_00ff)), Value::Text("0000FF".into()));
+    }
+
+    #[test]
+    fn themes_by_number() {
+        for (stored, theme) in
+            [(0, Theme::System), (1, Theme::Light), (2, Theme::Dark), (3, Theme::System)]
+        {
+            assert_eq!(read_number("Theme", stored).theme, theme);
+        }
+    }
+
+    /// What 0.3.0 stored, none of it lost to the settings that came later.
+    #[test]
+    fn settings_of_0_3_0() {
+        let numbers = [
+            ("Step", 5), ("KeepMute", 0), ("MaxVolume", 80), ("OsdStyle", 2), ("OsdLast", 2),
+            ("OsdPlace", 3), ("OsdSize", 150), ("OsdMs", 2000), ("OsdColor", 0xff8000),
+            ("UpdateCheck", 0), ("UpdateHours", 24),
+        ];
+        let texts = [("HotUp", "Ctrl+Alt+Up"), ("HotDown", ""), ("HotMute", "F9"), ("Language", "de")];
+        let mut stored: Vec<_> = numbers.map(|(name, v)| (name, Value::Number(v))).into();
+        stored.extend(texts.map(|(name, t)| (name, Value::Text(t.into()))));
+        let expected = Settings {
+            step: 5,
+            keep_mute: false,
+            max_volume: 80,
+            osd_style: OsdStyle::Vertical,
+            osd_last: OsdStyle::Vertical,
+            osd_place: OsdPlace::Center,
+            osd_size: 150,
+            osd_ms: 2000,
+            osd_color: 0xff8000,
+            hot_up: Hotkey::parse("Ctrl+Alt+Up"),
+            hot_mute: Hotkey::parse("F9"),
+            language: Some(Lang::De),
+            update_check: false,
+            update_hours: 24,
+            ..Settings::default()
+        };
+        assert_eq!(read(&stored), expected);
     }
 
     #[test]

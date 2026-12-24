@@ -16,6 +16,7 @@ mod linux;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mac;
+mod osd_colors;
 mod osd_layout;
 #[cfg_attr(any(target_os = "linux", target_os = "macos"), allow(dead_code))]
 mod outputs;

@@ -4,6 +4,8 @@
 
 mod form;
 pub mod keys;
+mod look;
+mod preview;
 mod update;
 
 use std::cell::RefCell;
@@ -12,12 +14,12 @@ use std::sync::Arc;
 
 use eframe::egui::{self, vec2};
 
-use crate::config::{Settings, Value};
+use crate::config::{Settings, Theme, Value};
 use crate::hotkey::Hotkey;
 use crate::icon;
 use crate::lang::Lang;
 use crate::text;
-use form::Form;
+use form::{Form, Tab};
 use keys::{Keys, Press};
 use update::{Ask, Updates};
 
@@ -91,8 +93,7 @@ const RENDERERS: [eframe::Renderer; 2] = [eframe::Renderer::Glow, eframe::Render
 #[cfg(not(windows))]
 const RENDERERS: [eframe::Renderer; 1] = [eframe::Renderer::Glow];
 
-const WIDTH: f32 = 460.0;
-const MARGIN: egui::Margin = egui::Margin::symmetric(24, 16);
+const WIDTH: f32 = 480.0;
 const TITLE_BAR: f32 = 32.0;
 /// The height left to a taskbar at the bottom where the OS does not tell.
 const TASKBAR: f32 = 48.0;
@@ -161,6 +162,7 @@ pub fn run(host: &dyn Host) -> Result<(), String> {
             options,
             Box::new(move |cc| {
                 prepare(&cc.egui_ctx, drawn.fonts.clone());
+                cc.egui_ctx.set_theme(preference(host.load().theme));
                 #[cfg(target_os = "linux")]
                 crate::linux::follow_theme(&cc.egui_ctx);
                 Ok(Box::new(Window::new(host, drawn, height, updates)))
@@ -301,39 +303,41 @@ fn line_gap(file: &[u8], index: u32) -> Option<f32> {
 
 fn prepare(ctx: &egui::Context, fonts: egui::FontDefinitions) {
     ctx.set_fonts(fonts);
-    ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = vec2(8.0, 3.0);
-        style.spacing.button_padding = vec2(10.0, 3.0);
-        style.spacing.interact_size = vec2(form::SIDE_WIDTH, form::ROW_HEIGHT);
-        style.spacing.icon_width = 18.0;
-        style.spacing.icon_width_inner = 11.0;
-        style.spacing.slider_width = form::FIELD_WIDTH;
-        style.spacing.combo_width = form::FIELD_WIDTH;
-        let widgets = &mut style.visuals.widgets;
-        widgets.noninteractive.fg_stroke.color = widgets.inactive.fg_stroke.color;
-        for font in style.text_styles.values_mut() {
-            font.size = 14.0;
-        }
-    });
+    look::style(ctx);
 }
 
-/// The height of everything in the window, laid out without one.
+/// With that of the system, egui goes by what the OS tells and, where it
+/// tells nothing, by what `follow_theme` found out.
+fn preference(theme: Theme) -> egui::ThemePreference {
+    match theme {
+        Theme::System => egui::ThemePreference::System,
+        Theme::Light => egui::ThemePreference::Light,
+        Theme::Dark => egui::ThemePreference::Dark,
+    }
+}
+
+/// The height the window needs for each tab, laid out without one.
 fn content_height(fonts: &egui::FontDefinitions, lang: Lang) -> f32 {
+    let mut form = Form::new(text::of(lang), Settings::default(), false);
+    let heights = Tab::ALL.map(|tab| {
+        form.tab = tab;
+        height_of(&mut form, fonts)
+    });
+    heights.into_iter().fold(0.0, f32::max)
+}
+
+/// The height the window needs for what `form` shows.
+fn height_of(form: &mut Form, fonts: &egui::FontDefinitions) -> f32 {
     let ctx = egui::Context::default();
     prepare(&ctx, fonts.clone());
-    let mut form = Form::new(text::of(lang), Settings::default(), false);
     let mut height = 0.0;
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(WIDTH, 4000.0))),
         ..Default::default()
     };
-    let mut output = ctx.run_ui(input, |ui| {
-        ui.set_width(WIDTH - MARGIN.sum().x);
-        form.show(ui);
-        height = ui.min_rect().height();
-    });
+    let mut output = ctx.run_ui(input, |ui| height = form.show(ui));
     output.textures_delta.clear();
-    height.ceil() + MARGIN.sum().y + 2.0
+    height.ceil()
 }
 
 struct Window<'a> {
@@ -683,20 +687,16 @@ impl eframe::App for Window<'_> {
             self.fit(&ctx, screen, ctx.input(|i| i.time));
         }
         self.listen(ctx.input(|i| i.focused));
-        // The bar to scroll with is at the edge of the window, not over the
-        // form.
-        let margin = egui::Margin { right: 0, ..MARGIN };
-        let frame = egui::Frame::central_panel(ui.style()).inner_margin(margin);
-        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.set_max_width(WIDTH - MARGIN.sum().x);
-                self.form.show(ui);
-            });
-        });
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.form.show(ui));
         let (now, pointer_down) = ctx.input(|i| (i.time, i.pointer.any_down()));
         let changed = self.sync(now, pointer_down);
         self.speak(&ctx, now);
         self.lend(now);
+        let theme = preference(self.form.settings.theme);
+        if ctx.options(|o| o.theme_preference) != theme {
+            ctx.set_theme(theme);
+            ctx.request_repaint();
+        }
         if changed || self.form.waiting.is_some() || self.form.asked.is_some() {
             ctx.request_repaint();
         } else {
@@ -918,6 +918,9 @@ mod tests {
             osd_size: 150,
             osd_ms: 1250,
             osd_color: 0xff8000,
+            osd_back: Some(0x1e293b),
+            osd_opacity: 45,
+            theme: Theme::Dark,
             hot_up: Hotkey::parse("Ctrl+Alt+Up"),
             hot_down: Hotkey::parse("Ctrl+Alt+Down"),
             hot_mute: Hotkey::parse("F9"),
@@ -962,11 +965,14 @@ mod tests {
             osd_size: 133,
             osd_ms: 1250,
             osd_color: 0x010203,
+            osd_back: Some(0x030201),
+            osd_opacity: 33,
             ..Settings::default()
         };
         let mut form = Form::new(text::of(Lang::En), odd, false);
         // Tab goes into each value box and out of it again.
-        for _ in 0..60 {
+        for i in 0..Tab::ALL.len() * 40 {
+            form.tab = Tab::ALL[i / 40];
             for pressed in [true, false] {
                 let tab = egui::Event::Key {
                     key: egui::Key::Tab,
@@ -976,7 +982,7 @@ mod tests {
                     modifiers: egui::Modifiers::NONE,
                 };
                 let input = egui::RawInput { events: vec![tab], ..Default::default() };
-                ctx.run_ui(input, |ui| form.show(ui)).textures_delta.clear();
+                ctx.run_ui(input, |ui| _ = form.show(ui)).textures_delta.clear();
                 assert_eq!(form.settings, odd);
             }
         }
@@ -1184,16 +1190,13 @@ mod tests {
             let galley = ctx.fonts_mut(|f| f.layout_no_wrap(rest, font, egui::Color32::WHITE));
             wide * 14.0 + galley.size().x * WIDEST
         };
-        let row = WIDTH - MARGIN.sum().x;
-        let padding = 2.0 * 10.0;
+        // Inside a card.
+        let row = WIDTH - 2.0 * form::MARGIN - 2.0 * 16.0;
+        let beside = |field: f32| row - field - 12.0;
+        let padding = 2.0 * 11.0;
         let mut long = Vec::new();
         for lang in Lang::ALL {
             let t = text::of(lang);
-            let labels = [
-                t.step, t.max_volume, t.keep_mute, t.start, t.language, t.osd_style, t.osd_place,
-                t.osd_size, t.osd_time, t.osd_color, t.hot_up, t.hot_down, t.hot_mute,
-                t.hot_mic_mute, t.hot_output, t.version, t.update_check, t.update_every,
-            ];
             let choices = [
                 t.system_language, t.style_off, t.style_horizontal, t.style_vertical,
                 t.style_number, t.place_taskbar, t.place_bottom, t.place_top, t.place_center,
@@ -1203,22 +1206,31 @@ mod tests {
                 t.checking, t.check_failed, t.up_to_date, t.update_found, t.updating, t.updated,
                 t.update_failed,
             ];
+            let pill = |text: &str| width(text) + 24.0;
+            let themes = [t.theme_system, t.theme_light, t.theme_dark].map(pill).iter().sum::<f32>();
+            let tabs = Tab::ALL.map(|tab| width(tab.name(t)) + 2.0 * look::TAB_PAD).iter().sum::<f32>();
+            if tabs > WIDTH - 2.0 * form::MARGIN - 6.0 {
+                long.push(format!("{lang:?} tabs: {tabs}"));
+            }
+            let back = pill(t.osd_back_theme) + 6.0 + 8.0 + look::swatches_width(4);
             let update_to = t.update_to("0.10.10");
-            let update = row - form::LABEL_WIDTH - 8.0 - width("0.10.10") - 8.0 - padding;
-            // A list may take the place of the button next to it, and has
-            // an arrow.
-            let choice = row - form::LABEL_WIDTH - 8.0 - padding - 8.0 - 18.0;
+            let sliders = [t.step, t.max_volume, t.osd_size, t.osd_time, t.osd_opacity];
+            let lists = [t.language, t.osd_style, t.osd_place, t.update_every];
+            let hotkeys = keys::Slot::ALL.map(|slot| slot.name(t));
             for (texts, room) in [
-                (&labels[..], form::LABEL_WIDTH),
-                (&choices[..], choice),
-                (&[t.press_key][..], form::FIELD_WIDTH - padding),
-                (&[t.clear][..], form::SIDE_WIDTH - padding),
-                (&[t.hotkey_taken, t.no_hotkeys][..], row),
-                (&[t.defaults][..], row - padding),
-                (&states[..], row),
-                (&[t.check_now, update_to.as_str()][..], update),
-                // Next to the reason.
-                (&[t.open_downloads][..], row / 2.0),
+                (&sliders[..], beside(look::SLIDER_WIDTH)),
+                (&lists[..], beside(look::FIELD_WIDTH)),
+                (&hotkeys[..], beside(look::FIELD_WIDTH + 34.0)),
+                (&[t.keep_mute, t.start, t.update_check][..], beside(36.0)),
+                (&[t.theme][..], beside(themes + 6.0)),
+                (&[t.osd_color][..], beside(look::swatches_width(7))),
+                (&[t.osd_back][..], beside(back)),
+                // With the arrow.
+                (&choices[..], look::FIELD_WIDTH - padding - 8.0 - 14.0),
+                (&[t.press_key, t.no_hotkey][..], look::FIELD_WIDTH - padding),
+                (&[t.defaults, t.check_now, update_to.as_str()][..], row - padding),
+                (&states[..], row - 16.0),
+                (&[t.open_downloads][..], row),
             ] {
                 let wide = texts.iter().filter(|text| width(text) > room);
                 long.extend(wide.map(|text| format!("{lang:?} {text}: {} > {room}", width(text))));
@@ -1255,35 +1267,45 @@ mod tests {
     }
 
     #[test]
-    fn the_height_is_the_same_whatever_is_said_of_updates() {
-        let height = |state: State| {
-            let ctx = egui::Context::default();
-            prepare(&ctx, egui::FontDefinitions::default());
-            let mut form = Form::new(text::of(Lang::En), Settings::default(), false);
-            form.update = state;
-            let mut height = 0.0;
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(WIDTH, 4000.0))),
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| {
-                ui.set_width(WIDTH - MARGIN.sum().x);
-                form.show(ui);
-                height = ui.min_rect().height();
-            });
-            output.textures_delta.clear();
-            height
-        };
+    fn whatever_is_said_fits_in_the_window() {
+        let fonts = egui::FontDefinitions::default();
         let long = crate::update::Error::Get("https://host/".into(), "a long reason ".repeat(20));
         let release = crate::update::release("99.0.0");
-        let plain = height(State::Unknown);
-        for state in [
-            State::UpToDate,
-            State::Found(release.clone()),
-            State::CheckFailed(long.clone()),
-            State::Failed(release, long),
+        for lang in Lang::ALL {
+            let room = content_height(&fonts, lang);
+            let mut form = Form::new(text::of(lang), Settings::default(), false);
+            form.tab = Tab::Updates;
+            for state in [
+                State::UpToDate,
+                State::Found(release.clone()),
+                State::CheckFailed(long.clone()),
+                State::Failed(release.clone(), long.clone()),
+            ] {
+                form.update = state;
+                let height = height_of(&mut form, &fonts);
+                assert!(height <= room, "{lang:?} {:?}: {height} > {room}", form.update);
+            }
+            form.tab = Tab::Hotkeys;
+            form.works = false;
+            let height = height_of(&mut form, &fonts);
+            // With room for one more row.
+            assert!(height + look::ROW_HEIGHT <= room, "{lang:?} hotkeys: {height} > {room}");
+        }
+    }
+
+    #[test]
+    fn the_theme_chosen_is_drawn() {
+        for (theme, fallback, dark) in [
+            (Theme::System, egui::Theme::Dark, true),
+            (Theme::System, egui::Theme::Light, false),
+            (Theme::Light, egui::Theme::Dark, false),
+            (Theme::Dark, egui::Theme::Light, true),
         ] {
-            assert_eq!(height(state.clone()), plain, "{state:?}");
+            let ctx = egui::Context::default();
+            ctx.set_theme(preference(theme));
+            // As follow_theme does, also later.
+            ctx.options_mut(|o| o.fallback_theme = fallback);
+            assert_eq!(ctx.theme() == egui::Theme::Dark, dark, "{theme:?} {fallback:?}");
         }
     }
 
@@ -1335,7 +1357,7 @@ mod tests {
     #[test]
     fn a_taskbar_at_the_top_does_not_cover_the_title() {
         let room = rect(0.0, 48.0, 960.0, 552.0);
-        let (outer, inner) = (rect(300.0, 0.0, 460.0, 634.0), rect(300.0, 32.0, 460.0, 602.0));
+        let (outer, inner) = (rect(300.0, 0.0, 480.0, 634.0), rect(300.0, 32.0, 480.0, 602.0));
         for center in [true, false] {
             let (size, place) = fitted(602.0, room, Some(outer), Some(inner), center);
             assert_eq!((size.y, place.unwrap().y), (520.0, 48.0));
@@ -1396,26 +1418,26 @@ mod tests {
     #[test]
     fn opens_in_the_middle_of_what_the_taskbar_leaves() {
         let fit = |screen, outer, inner| fitted(602.0, above_taskbar(screen), Some(outer), Some(inner), true);
-        let (size, place) = fit(rect(0.0, 0.0, 1920.0, 1200.0), rect(700.0, 300.0, 476.0, 641.0), rect(708.0, 331.0, 460.0, 602.0));
-        assert_eq!((size, place), (vec2(460.0, 602.0), Some(egui::pos2(722.0, 255.5))));
+        let (size, place) = fit(rect(0.0, 0.0, 1920.0, 1200.0), rect(700.0, 300.0, 496.0, 641.0), rect(708.0, 331.0, 480.0, 602.0));
+        assert_eq!((size, place), (vec2(480.0, 602.0), Some(egui::pos2(712.0, 255.5))));
         // At 200%, whatever size it was opened with.
         for h in [602.0, 560.0] {
-            let (size, place) = fit(rect(0.0, 0.0, 960.0, 600.0), rect(250.0, 0.0, 460.0, h + 32.0), rect(250.0, 32.0, 460.0, h));
-            assert_eq!((size, place), (vec2(460.0, 520.0), Some(egui::pos2(250.0, 0.0))));
+            let (size, place) = fit(rect(0.0, 0.0, 960.0, 600.0), rect(240.0, 0.0, 480.0, h + 32.0), rect(240.0, 32.0, 480.0, h));
+            assert_eq!((size, place), (vec2(480.0, 520.0), Some(egui::pos2(240.0, 0.0))));
         }
     }
 
     #[test]
     fn a_new_scale_moves_the_window_only_into_the_screen() {
         let fit = |screen, x, y| {
-            fitted(602.0, above_taskbar(screen), Some(rect(x, y, 460.0, 634.0)), Some(rect(x, y + 32.0, 460.0, 602.0)), false)
+            fitted(602.0, above_taskbar(screen), Some(rect(x, y, 480.0, 634.0)), Some(rect(x, y + 32.0, 480.0, 602.0)), false)
         };
         let large = rect(0.0, 0.0, 1920.0, 1200.0);
-        assert_eq!(fit(large, 100.0, 90.0), (vec2(460.0, 602.0), Some(egui::pos2(100.0, 90.0))));
+        assert_eq!(fit(large, 100.0, 90.0), (vec2(480.0, 602.0), Some(egui::pos2(100.0, 90.0))));
         let small = rect(0.0, 0.0, 960.0, 600.0);
-        assert_eq!(fit(small, 336.0, 90.0), (vec2(460.0, 520.0), Some(egui::pos2(336.0, 0.0))));
-        assert_eq!(fit(small, 700.0, -5.0), (vec2(460.0, 520.0), Some(egui::pos2(500.0, 0.0))));
+        assert_eq!(fit(small, 336.0, 90.0), (vec2(480.0, 520.0), Some(egui::pos2(336.0, 0.0))));
+        assert_eq!(fit(small, 700.0, -5.0), (vec2(480.0, 520.0), Some(egui::pos2(480.0, 0.0))));
         let left = rect(-960.0, 100.0, 960.0, 600.0);
-        assert_eq!(fit(left, -1000.0, 90.0), (vec2(460.0, 520.0), Some(egui::pos2(-960.0, 100.0))));
+        assert_eq!(fit(left, -1000.0, 90.0), (vec2(480.0, 520.0), Some(egui::pos2(-960.0, 100.0))));
     }
 }

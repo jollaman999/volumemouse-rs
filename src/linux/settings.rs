@@ -508,7 +508,7 @@ impl Host for Linux {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::OsdStyle;
+    use crate::config::{OsdStyle, Theme};
 
     #[test]
     fn a_file_reads_back() {
@@ -521,6 +521,8 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(parse(&print(&s)), s);
+        let back = Settings { osd_back: Some(0x00_00ff), theme: Theme::Dark, ..s };
+        assert_eq!(parse(&print(&back)), back);
         assert_eq!(parse(""), Settings::default());
         assert_eq!(parse("Step=x\nHotUp=\n[more]\n"), Settings::default());
     }

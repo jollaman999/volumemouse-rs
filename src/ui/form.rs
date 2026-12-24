@@ -1,35 +1,67 @@
-//! The window's contents: one row for each setting, in four sections.
-
-use std::ops::RangeInclusive;
+//! The window's contents: a row for each setting, on a tab with those it
+//! belongs to.
 
 use eframe::egui::{
-    self, Align, Button, Color32, Label, Layout, Popup, PopupCloseBehavior, RichText, Slider,
-    SliderClamping, Ui, vec2,
+    self, Align, Button, DragValue, FontId, Layout, RichText, ScrollArea, Sense, Ui,
+    text::{LayoutJob, TextWrapping}, vec2,
 };
-use eframe::emath::Numeric;
 
 use super::keys::{Refused, Slot};
+use super::look::{
+    self, CARD_GAP, FIELD_WIDTH, Kind, SLIDER_WIDTH, card, line, list, look_of, note, row,
+    swatches, swatches_width, switch,
+};
+use super::preview::{self, Sample};
 use super::update::{Ask, State};
 use crate::config::{
-    MAX_VOLUME_RANGE, OSD_MS_RANGE, OSD_SIZE_RANGE, OsdPlace, OsdStyle, STEP_RANGE, Settings,
-    UPDATE_HOURS,
+    MAX_VOLUME_RANGE, OSD_MS_RANGE, OSD_OPACITY_RANGE, OSD_SIZE_RANGE, OsdPlace, OsdStyle,
+    STEP_RANGE, Settings, Theme, UPDATE_HOURS,
 };
 use crate::lang::Lang;
+use crate::osd_colors::Colors;
 use crate::text::Text;
 use crate::update::VERSION;
 
-pub const ROW_HEIGHT: f32 = 26.0;
-/// The width of the sliders, lists and hotkey fields.
-pub const FIELD_WIDTH: f32 = 170.0;
-/// The width of what follows a field: a slider's value or a button.
-pub const SIDE_WIDTH: f32 = 74.0;
-pub const LABEL_WIDTH: f32 = 152.0;
-const SECTION_GAP: f32 = 12.0;
-/// Shows every language at once.
-const LIST_HEIGHT: f32 = 300.0;
+/// Room around everything in the window.
+pub const MARGIN: f32 = 16.0;
+/// The width of a hotkey's field and the button to clear it.
+const KEYS_WIDTH: f32 = FIELD_WIDTH + 8.0 + 26.0;
+/// The speaker on the last tab.
+const ICON: f32 = 64.0;
+const ICON_RGB: u32 = 0x0078d4;
+/// The most lines there are for why something failed.
+const REASON_ROWS: usize = 3;
+
+/// Colors for the bar, and for what is behind it.
+const BAR_COLORS: [u32; 7] =
+    [0x0078d4, 0x7c5cf0, 0x0d9488, 0x2fa84f, 0xf59e0b, 0xe5484d, 0xec4899];
+const BACK_COLORS: [u32; 4] = [0x202020, 0x1e293b, 0x3b2a5e, 0xffffff];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    General,
+    Osd,
+    Hotkeys,
+    Updates,
+}
+
+impl Tab {
+    pub const ALL: [Self; 4] = [Self::General, Self::Osd, Self::Hotkeys, Self::Updates];
+
+    pub fn name(self, t: &Text) -> &'static str {
+        match self {
+            Self::General => t.general,
+            Self::Osd => t.osd_window,
+            Self::Hotkeys => t.hotkeys,
+            Self::Updates => t.updates,
+        }
+    }
+}
 
 pub struct Form {
     pub text: &'static Text,
+    pub tab: Tab,
+    sample: Sample,
     pub settings: Settings,
     pub start: bool,
     /// The function whose hotkey field waits for a key.
@@ -56,6 +88,8 @@ impl Form {
     pub fn new(text: &'static Text, settings: Settings, start: bool) -> Self {
         Self {
             text,
+            tab: Tab::General,
+            sample: Sample::default(),
             settings,
             start,
             waiting: None,
@@ -82,64 +116,88 @@ impl Form {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    /// Everything in the window: the tabs, and below them what is on the
+    /// one that is open, to scroll where it does not fit. The height that
+    /// all of it needs.
+    pub fn show(&mut self, ui: &mut Ui) -> f32 {
+        look::paint_page(ui);
+        let top = ui.cursor().top();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(MARGIN - 2.0);
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            ui.scope(|ui| {
+                ui.set_width(ui.available_width() - MARGIN);
+                let names = Tab::ALL.map(|tab| tab.name(self.text));
+                let before = self.tab;
+                look::choice(ui, Kind::Tabs, &mut self.tab, &Tab::ALL, &names);
+                if self.tab != before {
+                    self.waiting = None;
+                    self.refused = None;
+                }
+            });
+        });
+        ui.add_space(CARD_GAP - 4.0);
+        let head = ui.cursor().top() - top;
+        // The bar to scroll with is at the edge of the window, not over the
+        // cards.
+        let area = ScrollArea::vertical().id_salt(self.tab as u8).auto_shrink(false);
+        let shown = area.show(ui, |ui| {
+            let margin = egui::Margin { left: MARGIN as i8, right: MARGIN as i8, top: 4, bottom: MARGIN as i8 };
+            egui::Frame::new().inner_margin(margin).show(ui, |ui| self.contents(ui));
+        });
+        head + shown.content_size.y
+    }
+
+    fn contents(&mut self, ui: &mut Ui) {
+        // The list of languages is on one tab only.
+        self.listed = false;
+        match self.tab {
+            Tab::General => self.general(ui),
+            Tab::Osd => self.osd(ui),
+            Tab::Hotkeys => self.hotkeys(ui),
+            Tab::Updates => self.updates(ui),
+        }
+    }
+
+    fn general(&mut self, ui: &mut Ui) {
         let t = self.text;
         let s = &mut self.settings;
-
-        section(ui, t.general);
-        row(ui, t.step, |ui| percent(ui, &mut s.step, STEP_RANGE));
-        row(ui, t.max_volume, |ui| percent(ui, &mut s.max_volume, MAX_VOLUME_RANGE));
-        row(ui, t.keep_mute, |ui| {
-            ui.checkbox(&mut s.keep_mute, "");
-        });
-        row(ui, t.start, |ui| {
-            ui.checkbox(&mut self.start, "");
-        });
-        let before = s.language;
-        let no_font = &self.no_font;
-        let name = |lang: Option<Lang>| match lang {
-            None => t.system_language,
-            Some(lang) if no_font.contains(&lang) => lang.code(),
-            Some(lang) => lang.native_name(),
-        };
-        let all = std::iter::once(None).chain(Lang::ALL.map(Some));
-        let mut open = false;
-        row(ui, t.language, |ui| open = list(ui, "language", &mut s.language, all, name));
-        self.listed = open && s.language == before;
-
-        ui.add_space(SECTION_GAP);
-        section(ui, t.osd_window);
-        let mut style = s.osd_style;
-        row(ui, t.osd_style, |ui| {
-            list(ui, "style", &mut style, OsdStyle::ALL, |v| style_name(v, t));
-        });
-        if style != s.osd_style {
-            set_style(s, style);
-        }
-        ui.add_enabled_ui(s.osd_style != OsdStyle::Off, |ui| {
-            row(ui, t.osd_place, |ui| {
-                list(ui, "place", &mut s.osd_place, OsdPlace::ALL, |v| place_name(v, t));
+        card(ui, |ui| {
+            row(ui, t.step, Some(t.step_note), SLIDER_WIDTH, |ui| {
+                look::slider(ui, &mut s.step, STEP_RANGE, 1.0, percent);
             });
-            row(ui, t.osd_size, |ui| percent(ui, &mut s.osd_size, OSD_SIZE_RANGE));
-            row(ui, t.osd_time, |ui| seconds(ui, &mut s.osd_ms));
-            row(ui, t.osd_color, |ui| color(ui, &mut s.osd_color));
-        });
-
-        ui.add_space(SECTION_GAP);
-        section(ui, t.hotkeys);
-        for (slot, missing) in Slot::ALL.into_iter().zip(self.missing) {
-            ui.add_enabled_ui(self.works, |ui| {
-                row(ui, slot.name(t), |ui| self.hotkey(ui, slot, missing));
+            line(ui);
+            row(ui, t.max_volume, Some(t.max_volume_note), SLIDER_WIDTH, |ui| {
+                look::slider(ui, &mut s.max_volume, MAX_VOLUME_RANGE, 1.0, percent);
             });
-        }
-        // Always there, so the window keeps its height. It is the gap to the
-        // next section too.
-        let warning = self.warning().unwrap_or_else(|| " ".to_string());
-        ui.colored_label(ui.visuals().error_fg_color, warning);
-
-        self.updates(ui);
-
-        ui.add_space(SECTION_GAP);
+            line(ui);
+            switch(ui, t.keep_mute, Some(t.keep_mute_note), &mut s.keep_mute);
+        });
+        ui.add_space(CARD_GAP);
+        card(ui, |ui| {
+            let before = s.language;
+            let no_font = &self.no_font;
+            let name = |lang: Option<Lang>| match lang {
+                None => t.system_language,
+                Some(lang) if no_font.contains(&lang) => lang.code(),
+                Some(lang) => lang.native_name(),
+            };
+            let all = std::iter::once(None).chain(Lang::ALL.map(Some));
+            let open = row(ui, t.language, None, FIELD_WIDTH, |ui| {
+                list(ui, "language", &mut s.language, all, name)
+            });
+            self.listed = open && s.language == before;
+            line(ui);
+            let names = Theme::ALL.map(|theme| theme_name(theme, t));
+            let width = look::choice_width(ui, &names);
+            row(ui, t.theme, None, width, |ui| {
+                look::choice(ui, Kind::Values, &mut s.theme, &Theme::ALL, &names);
+            });
+            line(ui);
+            switch(ui, t.start, Some(t.start_note), &mut self.start);
+        });
+        ui.add_space(CARD_GAP + 2.0);
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             let changed = self.settings != Settings::default();
             if ui.add_enabled(changed, Button::new(t.defaults)).clicked() {
@@ -151,71 +209,177 @@ impl Form {
         });
     }
 
-    fn updates(&mut self, ui: &mut Ui) {
+    fn osd(&mut self, ui: &mut Ui) {
         let t = self.text;
-        section(ui, t.updates);
-        let (label, ask) = self.update.button(t);
-        row(ui, t.version, |ui| {
-            ui.label(VERSION);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled(ask.is_some(), Button::new(label)).clicked() {
-                    self.asked = ask;
-                }
+        let s = &mut self.settings;
+        preview::show(ui, s, &mut self.sample, t.style_off);
+        ui.add_space(CARD_GAP);
+        card(ui, |ui| {
+            let mut style = s.osd_style;
+            row(ui, t.osd_style, None, FIELD_WIDTH, |ui| {
+                list(ui, "style", &mut style, OsdStyle::ALL, |v| style_name(v, t));
             });
-        });
-        // Always there too. Text too long for it shows whole under the
-        // cursor.
-        let (text, failed) = self.update.says(t);
-        ui.horizontal(|ui| {
-            ui.set_min_height(ROW_HEIGHT);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if failed && ui.link(t.open_downloads).clicked() {
-                    self.asked = Some(Ask::OpenPage);
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let mut text = RichText::new(text);
-                    if failed {
-                        text = text.color(ui.visuals().error_fg_color);
-                    }
-                    ui.add(Label::new(text).truncate());
+            if style != s.osd_style {
+                set_style(s, style);
+            }
+            ui.add_enabled_ui(s.osd_style != OsdStyle::Off, |ui| {
+                line(ui);
+                row(ui, t.osd_place, None, FIELD_WIDTH, |ui| {
+                    list(ui, "place", &mut s.osd_place, OsdPlace::ALL, |v| place_name(v, t));
+                });
+                line(ui);
+                row(ui, t.osd_size, None, SLIDER_WIDTH, |ui| {
+                    look::slider(ui, &mut s.osd_size, OSD_SIZE_RANGE, 1.0, percent);
+                });
+                line(ui);
+                row(ui, t.osd_time, None, SLIDER_WIDTH, |ui| {
+                    look::slider(ui, &mut s.osd_ms, OSD_MS_RANGE, 100.0, seconds);
                 });
             });
         });
-        let s = &mut self.settings;
-        row(ui, t.update_check, |ui| {
-            ui.checkbox(&mut s.update_check, "");
-        });
-        ui.add_enabled_ui(s.update_check, |ui| {
-            row(ui, t.update_every, |ui| {
-                list(ui, "hours", &mut s.update_hours, UPDATE_HOURS, |hours| hours_name(hours, t));
+        ui.add_space(CARD_GAP);
+        card(ui, |ui| {
+            ui.add_enabled_ui(s.osd_style != OsdStyle::Off, |ui| {
+                row(ui, t.osd_color, None, swatches_width(BAR_COLORS.len()), |ui| {
+                    let now = s.osd_color;
+                    if let Some(rgb) = swatches(ui, "bar", Some(now), now, &BAR_COLORS, t.other_color) {
+                        s.osd_color = rgb;
+                    }
+                });
+                line(ui);
+                let pill = look::choice_width(ui, &[t.osd_back_theme]);
+                let width = pill + 8.0 + swatches_width(BACK_COLORS.len());
+                row(ui, t.osd_back, None, width, |ui| {
+                    if look::pick(ui, s.osd_back.is_none(), t.osd_back_theme, pill).clicked() {
+                        s.osd_back = None;
+                    }
+                    let start = Colors::new(ui.visuals().dark_mode, None).back;
+                    let chosen = swatches(ui, "back", s.osd_back, start, &BACK_COLORS, t.other_color);
+                    s.osd_back = chosen.or(s.osd_back);
+                });
+                line(ui);
+                row(ui, t.osd_opacity, None, SLIDER_WIDTH, |ui| {
+                    look::slider(ui, &mut s.osd_opacity, OSD_OPACITY_RANGE, 1.0, percent);
+                });
             });
         });
     }
 
+    fn hotkeys(&mut self, ui: &mut Ui) {
+        let t = self.text;
+        card(ui, |ui| {
+            note(ui, t.hotkeys_note);
+            for (slot, missing) in Slot::ALL.into_iter().zip(self.missing) {
+                line(ui);
+                ui.add_enabled_ui(self.works, |ui| {
+                    row(ui, slot.name(t), None, KEYS_WIDTH, |ui| self.hotkey(ui, slot, missing));
+                });
+            }
+        });
+        if let Some(text) = self.warning() {
+            ui.add_space(CARD_GAP);
+            look::warning(ui, &text);
+        }
+    }
+
+    fn updates(&mut self, ui: &mut Ui) {
+        let t = self.text;
+        card(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(14.0);
+                let (icon, _) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::hover());
+                look::speaker(ui, icon, false, look::color32(ICON_RGB));
+                ui.add_space(4.0);
+                ui.label(RichText::new("volumemouse-rs").size(20.0));
+                ui.add_space(2.0);
+                ui.label(RichText::new(format!("{} {VERSION}", t.version)).weak());
+                ui.add_space(12.0);
+                self.said(ui);
+                ui.add_space(12.0);
+                let (label, ask) = self.update.button(t);
+                let pressed = if matches!(ask, Some(Ask::Install(_))) {
+                    look::main_button(ui, &label).clicked()
+                } else {
+                    ui.add_enabled(ask.is_some(), Button::new(label)).clicked()
+                };
+                if pressed {
+                    self.asked = ask;
+                }
+                if self.update.says(t).1 {
+                    ui.add_space(8.0);
+                    if ui.link(t.open_downloads).clicked() {
+                        self.asked = Some(Ask::OpenPage);
+                    }
+                }
+                ui.add_space(14.0);
+            });
+        });
+        ui.add_space(CARD_GAP);
+        let s = &mut self.settings;
+        card(ui, |ui| {
+            switch(ui, t.update_check, None, &mut s.update_check);
+            line(ui);
+            ui.add_enabled_ui(s.update_check, |ui| {
+                row(ui, t.update_every, None, FIELD_WIDTH, |ui| {
+                    list(ui, "hours", &mut s.update_hours, UPDATE_HOURS, |hours| hours_name(hours, t));
+                });
+            });
+        });
+    }
+
+    /// How the look for a new version went. A reason that is too long shows
+    /// whole under the cursor.
+    fn said(&self, ui: &mut Ui) {
+        let (text, failed) = self.update.says(self.text);
+        let k = look_of(ui);
+        let color = match self.update {
+            _ if failed => k.bad,
+            State::UpToDate | State::Found(_) | State::Installed => k.good,
+            _ => k.text_dim,
+        };
+        let mut job = LayoutJob::simple(text.clone(), FontId::proportional(14.0), color, 0.0);
+        job.halign = Align::Center;
+        job.wrap = TextWrapping {
+            max_width: ui.available_width() - 16.0,
+            max_rows: REASON_ROWS,
+            break_anywhere: false,
+            ..Default::default()
+        };
+        let galley = ui.painter().layout_job(job);
+        // A line is always there, so the button stays where it is.
+        let height = galley.size().y.max(ui.text_style_height(&egui::TextStyle::Body));
+        let size = vec2(ui.available_width(), height);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+        let cut = galley.elided;
+        ui.painter().galley(rect.center_top(), galley, color);
+        if cut {
+            response.on_hover_text(text);
+        }
+    }
+
     fn hotkey(&mut self, ui: &mut Ui, slot: Slot, missing: bool) {
+        let t = self.text;
         let hotkey = *slot.hotkey(&mut self.settings);
         let waits = self.waiting == Some(slot);
-        let mut label = RichText::new(if waits {
-            self.text.press_key.to_string()
-        } else {
+        let k = look_of(ui);
+        let label = if waits {
+            RichText::new(t.press_key)
+        } else if let Some(hotkey) = hotkey {
             let there = self.there.iter().zip(Slot::ALL).find(|(_, s)| *s == slot);
             let there = there.and_then(|(there, _)| there.clone());
-            hotkey.map(|h| there.unwrap_or_else(|| h.to_string())).unwrap_or_default()
-        });
-        if missing && !waits {
-            label = label.color(ui.visuals().error_fg_color);
-        }
-        let height = ui.spacing().interact_size.y;
-        let field = Button::new(label).selected(waits).truncate();
-        let field = ui.add_sized([FIELD_WIDTH, height], field);
+            let label = RichText::new(there.unwrap_or_else(|| hotkey.to_string()));
+            if missing { label.color(k.bad) } else { label }
+        } else {
+            RichText::new(t.no_hotkey).color(k.text_dim)
+        };
+        let field = look::key_field(ui, label, waits, FIELD_WIDTH);
         if field.clicked() {
             self.waiting = (!waits).then_some(slot);
             self.refused = None;
         } else if waits && field.clicked_elsewhere() {
             self.waiting = None;
         }
-        let clear = Button::new(self.text.clear).min_size(vec2(SIDE_WIDTH, height));
-        if ui.add_enabled(hotkey.is_some(), clear).clicked() {
+        if look::clear_button(ui, hotkey.is_some(), t.clear) {
             *slot.hotkey(&mut self.settings) = None;
             self.waiting = None;
             self.refused = None;
@@ -257,77 +421,27 @@ fn hours_name(hours: u32, t: &Text) -> &'static str {
     }
 }
 
-fn section(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title).size(17.0).strong());
-    ui.add_space(4.0);
+fn theme_name(theme: Theme, t: &Text) -> &'static str {
+    match theme {
+        Theme::System => t.theme_system,
+        Theme::Light => t.theme_light,
+        Theme::Dark => t.theme_dark,
+    }
 }
 
-fn row(ui: &mut Ui, label: &str, field: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(ROW_HEIGHT);
-        let size = vec2(LABEL_WIDTH, ROW_HEIGHT);
-        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
-            ui.set_min_size(size);
-            ui.label(label);
-        });
-        field(ui);
-    });
+fn percent(value: DragValue<'_>) -> DragValue<'_> {
+    value.suffix("%")
 }
 
-/// A slider that leaves the value alone until it is moved or typed in.
-fn slider<T: Numeric>(value: &mut T, range: RangeInclusive<T>) -> Slider<'_> {
-    Slider::new(value, range).clamping(SliderClamping::Edits).update_while_editing(false)
-}
-
-fn percent(ui: &mut Ui, value: &mut u32, range: RangeInclusive<u32>) {
-    ui.add(slider(value, range).suffix("%"));
-}
-
-fn seconds(ui: &mut Ui, ms: &mut u32) {
-    let slider = slider(ms, OSD_MS_RANGE)
-        .step_by(100.0)
+fn seconds(value: DragValue<'_>) -> DragValue<'_> {
+    value
         .suffix(" s")
         .custom_formatter(|ms, _| seconds_text(ms))
-        .custom_parser(|text| text.trim().parse::<f64>().ok().map(|s| s * 1000.0));
-    ui.add(slider);
+        .custom_parser(|text| text.trim().parse::<f64>().ok().map(|s| s * 1000.0))
 }
 
 /// At least one decimal, and as many as the milliseconds need.
 fn seconds_text(ms: f64) -> String {
     let s = ms / 1000.0;
     if ms % 100.0 == 0.0 { format!("{s:.1}") } else { s.to_string() }
-}
-
-/// Whether the list is open.
-fn list<T: Copy + PartialEq>(
-    ui: &mut Ui,
-    id: &str,
-    value: &mut T,
-    all: impl IntoIterator<Item = T>,
-    name: impl Fn(T) -> &'static str,
-) -> bool {
-    let list = egui::ComboBox::from_id_salt(id).selected_text(name(*value)).height(LIST_HEIGHT);
-    let shown = list.show_ui(ui, |ui| {
-        for v in all {
-            ui.selectable_value(value, v, name(v));
-        }
-    });
-    shown.inner.is_some()
-}
-
-/// A button in the color, which opens a slider for each of its parts.
-fn color(ui: &mut Ui, rgb: &mut u32) {
-    let [_, mut r, mut g, mut b] = rgb.to_be_bytes();
-    let button = ui.add(
-        Button::new("").fill(Color32::from_rgb(r, g, b)).min_size(ui.spacing().interact_size),
-    );
-    Popup::menu(&button).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        for (name, part) in [("R", &mut r), ("G", &mut g), ("B", &mut b)] {
-            ui.horizontal(|ui| {
-                ui.add_sized([12.0, ROW_HEIGHT], Label::new(name));
-                ui.add(slider(part, 0..=255));
-            });
-        }
-    });
-    *rgb = u32::from_be_bytes([0, r, g, b]);
 }
