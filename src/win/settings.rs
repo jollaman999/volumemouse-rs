@@ -22,8 +22,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, UnregisterHotKey, VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsIconic, PostMessageW, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
-    SetForegroundWindow, ShowWindow,
+    FindWindowW, GetForegroundWindow, IsIconic, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG,
+    SW_RESTORE, SendMessageTimeoutW, SendMessageW, SetForegroundWindow, ShowWindow, WM_NCACTIVATE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -308,6 +308,25 @@ impl Host for Windows {
     /// The volume window goes by the taskbar, not by the apps' theme.
     fn system_osd_dark(&self) -> Option<bool> {
         Some(!light_taskbar())
+    }
+
+    /// The title bar of a window in the background keeps its old colors
+    /// until it was drawn as that of the active one.
+    fn themed(&self) -> bool {
+        unsafe {
+            let title = HSTRING::from(ui::title(&Windows));
+            let Ok(hwnd) = FindWindowW(PCWSTR::null(), &title) else {
+                return true;
+            };
+            if !IsWindowVisible(hwnd).as_bool() {
+                return false;
+            }
+            if GetForegroundWindow() != hwnd {
+                SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), None);
+                SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(0)), None);
+            }
+            true
+        }
     }
 
     fn wheel_set(&self) {

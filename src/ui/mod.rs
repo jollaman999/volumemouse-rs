@@ -75,6 +75,11 @@ pub trait Host {
     fn system_osd_dark(&self) -> Option<bool> {
         None
     }
+    /// The window has taken on another theme: draws again what of its frame
+    /// did not follow. False while the window is not on the screen yet.
+    fn themed(&self) -> bool {
+        true
+    }
     /// Whether programs can have the wheel anywhere on the screen.
     fn wheel_works(&self) -> bool {
         true
@@ -390,6 +395,10 @@ struct Window<'a> {
     updates: &'a RefCell<Updates>,
     /// Whether the window is yet to look for a new version by itself.
     unasked: bool,
+    /// The theme the window was last drawn in, and the frame it was new in
+    /// until the window's own frame has followed.
+    theme: Option<(egui::ThemePreference, egui::Theme)>,
+    theme_new: Option<u64>,
     /// Takes the window off the screen.
     hide: Option<Box<dyn Fn()>>,
 }
@@ -421,7 +430,24 @@ impl<'a> Window<'a> {
             place: None,
             updates,
             unasked: true,
+            theme: None,
+            theme_new: None,
             hide: None,
+        }
+    }
+
+    /// The window itself gets the theme only after the frame drawn in it.
+    fn follow_theme(&mut self, ctx: &egui::Context) {
+        let theme = Some((ctx.options(|o| o.theme_preference), ctx.theme()));
+        let frame = ctx.cumulative_frame_nr();
+        if self.theme != theme {
+            self.theme = theme;
+            self.theme_new = Some(frame);
+        } else if self.theme_new.is_some_and(|new| new < frame) && self.host.themed() {
+            self.theme_new = None;
+        }
+        if self.theme_new.is_some() {
+            ctx.request_repaint();
         }
     }
 
@@ -764,6 +790,7 @@ impl eframe::App for Window<'_> {
             ctx.set_theme(theme);
             ctx.request_repaint();
         }
+        self.follow_theme(&ctx);
         if changed || self.form.waits() || self.form.asked.is_some() {
             ctx.request_repaint();
         } else {
