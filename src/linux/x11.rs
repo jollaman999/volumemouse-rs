@@ -13,6 +13,7 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 
 use super::Event;
+use super::hotkeys::Pointer;
 use super::keys::Keymap;
 use crate::osd_layout::Rect;
 
@@ -38,6 +39,7 @@ pub struct X11 {
     pub screen: usize,
     pub root: Window,
     pub atoms: Atoms,
+    pub pointer: Arc<Pointer>,
     keymap: RefCell<Keymap>,
 }
 
@@ -46,7 +48,8 @@ impl X11 {
         let (conn, screen) = x11rb::connect(None)?;
         let root = conn.setup().roots[screen].root;
         let atoms = Atoms::new(&conn)?.reply()?;
-        let x = Self { conn: Arc::new(conn), screen, root, atoms, keymap: RefCell::default() };
+        let (conn, pointer, keymap) = (Arc::new(conn), Arc::default(), RefCell::default());
+        let x = Self { conn, screen, root, atoms, pointer, keymap };
         x.read_keymap()?;
         Ok(x)
     }
@@ -54,9 +57,10 @@ impl X11 {
     /// Sends what the X server tells to the main thread, from one of its
     /// own, and [`Event::Quit`] when the connection ends.
     pub fn listen(&self, events: Sender<Event>) {
-        let conn = self.conn.clone();
+        let (conn, pointer, root) = (self.conn.clone(), self.pointer.clone(), self.root);
         std::thread::spawn(move || {
             while let Ok(event) = conn.wait_for_event() {
+                pointer.heard(&conn, root, &event);
                 if events.send(Event::X11(event)).is_err() {
                     return;
                 }

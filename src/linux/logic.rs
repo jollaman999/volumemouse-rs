@@ -171,22 +171,25 @@ pub struct HotkeyState {
     pub works: bool,
     /// Those something else has.
     pub taken: [bool; HOTKEYS],
+    /// Whether something else has the wheel with the keys set for it.
+    pub wheel_taken: bool,
     /// The keys as the desktop has them, where it lets the user change them.
     pub there: [Option<String>; HOTKEYS],
 }
 
 impl Default for HotkeyState {
     fn default() -> Self {
-        Self { works: true, taken: Default::default(), there: Default::default() }
+        Self { works: true, taken: Default::default(), wheel_taken: false, there: Default::default() }
     }
 }
 
 impl HotkeyState {
-    /// One line: whether they work, those taken and the keys, between tabs.
+    /// One line: whether they work, those taken, whether the wheel is and the
+    /// keys, between tabs.
     pub fn print(&self) -> String {
         let bit = |on: bool| if on { '1' } else { '0' };
         let taken: String = self.taken.map(bit).iter().collect();
-        let mut line = format!("{}\t{taken}", bit(self.works));
+        let mut line = format!("{}\t{taken}\t{}", bit(self.works), bit(self.wheel_taken));
         for keys in &self.there {
             let keys = keys.as_deref().unwrap_or_default();
             line.push('\t');
@@ -205,8 +208,9 @@ impl HotkeyState {
         let mut parts = line.split('\t');
         let works = parts.next()?.parse().ok().and_then(bit)?;
         let taken = parts.next()?.chars().map(bit).collect::<Option<Vec<bool>>>()?;
+        let wheel_taken = parts.next()?.parse().ok().and_then(bit)?;
         let there: Vec<_> = parts.map(|p| Some(p.to_string()).filter(|p| !p.is_empty())).collect();
-        Some(Self { works, taken: taken.try_into().ok()?, there: there.try_into().ok()? })
+        Some(Self { works, taken: taken.try_into().ok()?, wheel_taken, there: there.try_into().ok()? })
     }
 }
 
@@ -331,12 +335,15 @@ mod tests {
     #[test]
     fn hotkeys_read_back() {
         let there = [None, Some("Ctrl+Alt+Up".to_string()), None, None, Some("Meta+O".to_string())];
-        let some = HotkeyState { works: true, taken: [false, true, false, false, true], there };
-        assert_eq!(some.print(), "1\t01001\t\tCtrl+Alt+Up\t\t\tMeta+O");
+        let some = HotkeyState { works: true, taken: [false, true, false, false, true], wheel_taken: true, there };
+        assert_eq!(some.print(), "1\t01001\t1\t\tCtrl+Alt+Up\t\t\tMeta+O");
         for state in [some, HotkeyState::default(), HotkeyState { works: false, ..HotkeyState::default() }] {
             assert_eq!(HotkeyState::parse(&state.print()), Some(state));
         }
-        for text in ["", "1", "1\t01001", "1\t0100\t\t\t\t\t", "2\t00000\t\t\t\t\t", "1\t00000\t\t\t\t\t\t"] {
+        for text in [
+            "", "1", "1\t01001", "1\t01001\t0", "1\t0100\t0\t\t\t\t\t", "2\t00000\t0\t\t\t\t\t",
+            "1\t00000\t2\t\t\t\t\t", "1\t00000\t0\t\t\t\t\t\t",
+        ] {
             assert_eq!(HotkeyState::parse(text), None, "{text:?}");
         }
     }

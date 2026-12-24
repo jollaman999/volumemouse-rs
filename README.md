@@ -9,7 +9,8 @@
 </p>
 
 Turn the wheel with the cursor over the taskbar (on any monitor) and the
-system volume goes up or down. The wheel anywhere else is left alone.
+system volume goes up or down. The wheel anywhere else is left alone, unless
+you set keys that make it work everywhere while they are held.
 
 | System | What you install | Where the wheel works |
 | --- | --- | --- |
@@ -46,7 +47,9 @@ There is one exception. Over its own speaker icon Windows 11 changes the
 volume too, so a notch would count twice and take a mute off. Only while the
 cursor is on that icon or right next to it, volumemouse-rs installs the hook
 to keep the notch from Windows, and it removes the hook when the cursor
-leaves.
+leaves. The same goes for the keys that make the wheel work everywhere: once
+you set them, volumemouse-rs also reads which keys are held, and installs the
+hook only while just those are.
 
 It injects no DLL, runs no script and changes no other process.
 
@@ -83,12 +86,15 @@ Click it for the menu, or click it with the middle button to mute:
   from 20 to 100 percent; the number, the speaker and the bar stay solid. A
   preview shows each change
 - **Hotkeys**: volume up, volume down, mute, mute the microphone, and the next
-  output device. None is set at first. Click a field and press a key with
-  Ctrl, Alt or Win, such as Ctrl+Alt+Up. Shift can be added, but is not
-  enough by itself; only an F key works alone or with just Shift. One that
-  another program uses is shown in red, and works within a few seconds after
+  output device. None is set at first. Click a field and press a key,
+  alone or with Ctrl, Alt, Shift or Win, such as Ctrl+Alt+Up. Other programs
+  no longer get that key, so an arrow or a letter alone is lost to them. One
+  that another program uses is shown in red, and works within a few seconds after
   that program lets go of it. Windows keeps F12 alone for debuggers, but F12
   with Ctrl, Alt or Shift works
+- **Wheel**, below the hotkeys: keys that make the wheel change the volume
+  anywhere on the screen. Click the field, hold one or more of Ctrl, Alt,
+  Shift and Win, and turn the wheel
 - **Updates**: the version, a button to look for a new one, and whether and how
   often volumemouse-rs looks by itself
 
@@ -191,17 +197,25 @@ Windows:
   the interface that Windows' own settings use, which an update of Windows may
   change.
 
+macOS:
+
+- With the keys for the wheel held, the window under the cursor scrolls too.
+  Keeping the wheel from it would need a permission the app does not ask for.
+
 Other Linux desktops:
 
 - On X11 the wheel over the panel no longer reaches the panel itself, so it
   does not switch workspaces or windows there.
 - On Wayland a program cannot see the wheel over the panel. It works over
-  volumemouse-rs' own icon only.
+  volumemouse-rs' own icon only, and there are no keys to make it work
+  everywhere.
 - On Wayland hotkeys need a desktop that offers them to programs, such as KDE
   Plasma, which asks you to confirm them.
 
 GNOME:
 
+- After a click with the keys for the wheel held, the wheel goes to the window
+  again until the keys are pressed anew.
 - When GNOME handles a volume key late, a notch turned meanwhile can be lost.
 
 ## Antivirus
@@ -209,7 +223,7 @@ GNOME:
 Microsoft Defender and other antivirus programs may report
 `volumemouse-rs.exe` as a trojan and remove it. That is a false positive: the
 program injects nothing, runs no script and uses a mouse hook only at Windows'
-speaker icon ([why](#no-hook-in-the-way)). Its source is here, and each
+speaker icon and while the keys you set for the wheel are held ([why](#no-hook-in-the-way)). Its source is here, and each
 release lists the SHA-256 of its files in `SHA256SUMS`. To keep it, open
 Windows Security > Virus & threat protection > Protection history, pick the
 entry and choose Actions > Allow on device, or build it yourself.

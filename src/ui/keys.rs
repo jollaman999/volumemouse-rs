@@ -1,7 +1,7 @@
 //! Taking a hotkey from the keyboard and giving it to a function.
 
 use crate::config::Settings;
-use crate::hotkey::Hotkey;
+use crate::hotkey::{Hotkey, Modifiers};
 use crate::text::Text;
 
 const VK_SHIFT: u16 = 0x10;
@@ -75,6 +75,14 @@ impl Slot {
     }
 }
 
+/// The modifiers that are down.
+pub fn modifiers(is_down: impl Fn(u16) -> bool) -> Modifiers {
+    // Each is asked for: that may also forget what was pressed before.
+    let [ctrl, alt, shift, left, right] =
+        [VK_CTRL, VK_ALT, VK_SHIFT, VK_LEFT_WIN, VK_RIGHT_WIN].map(is_down);
+    Modifiers { ctrl, alt, shift, win: left || right }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Press {
     Hotkey(Hotkey),
@@ -100,13 +108,8 @@ impl Keys {
             return Some(Press::Cancel);
         }
         fresh.find_map(|vk| {
-            let hotkey = Hotkey {
-                ctrl: on(VK_CTRL),
-                alt: on(VK_ALT),
-                shift: on(VK_SHIFT),
-                win: on(VK_LEFT_WIN) || on(VK_RIGHT_WIN),
-                vk,
-            };
+            let Modifiers { ctrl, alt, shift, win } = modifiers(on);
+            let hotkey = Hotkey { ctrl, alt, shift, win, vk };
             let valid = Hotkey::parse(&hotkey.to_string()) == Some(hotkey);
             valid.then_some(Press::Hotkey(hotkey))
         })
@@ -138,8 +141,8 @@ mod tests {
 
     #[test]
     fn waits_for_a_valid_one() {
-        // Letters alone or with Shift, modifiers alone, keys without a name.
-        for down in [&[0x41][..], &[VK_SHIFT, 0x41], &[VK_CTRL, VK_ALT], &[VK_CTRL, 0x0d]] {
+        // Modifiers alone, keys without a name.
+        for down in [&[VK_SHIFT][..], &[VK_CTRL, VK_ALT], &[0x0d], &[VK_CTRL, 0x0d]] {
             assert_eq!(press(&[&[], down]), None);
         }
         // Down before the field was clicked.
@@ -147,8 +150,24 @@ mod tests {
     }
 
     #[test]
+    fn takes_a_key_alone_or_with_shift() {
+        for (down, text) in [
+            (&[0x26][..], "Up"),
+            (&[0x41], "A"),
+            (&[0x20], "Space"),
+            (&[VK_SHIFT, 0x41], "Shift+A"),
+            (&[VK_SHIFT, 0x25], "Shift+Left"),
+        ] {
+            assert_eq!(press(&[&[], down]), Some(Press::Hotkey(hotkey(text))));
+        }
+        // Shift goes down first.
+        assert_eq!(press(&[&[], &[VK_SHIFT], &[VK_SHIFT, 0x31]]), Some(Press::Hotkey(hotkey("Shift+1"))));
+    }
+
+    #[test]
     fn escape_cancels() {
         assert_eq!(press(&[&[], &[VK_ESC]]), Some(Press::Cancel));
+        assert_eq!(press(&[&[], &[VK_SHIFT, VK_ESC]]), Some(Press::Cancel));
         assert_eq!(press(&[&[], &[VK_CTRL, VK_ESC]]), Some(Press::Cancel));
     }
 
@@ -164,6 +183,15 @@ mod tests {
         // Its own again, which the running program holds.
         assert_eq!(Slot::Up.put(&mut s, a, |_| true), Ok(()));
         assert_eq!(s.hot_up, Some(a));
+    }
+
+    #[test]
+    fn a_key_alone_is_another_hotkey_than_with_shift() {
+        let mut s = Settings::default();
+        assert_eq!(Slot::Up.put(&mut s, hotkey("Up"), |_| false), Ok(()));
+        assert_eq!(Slot::Mute.put(&mut s, hotkey("Shift+Up"), |_| false), Ok(()));
+        let used = Err(Refused::UsedBy(Slot::Up, hotkey("Up")));
+        assert_eq!(Slot::Down.put(&mut s, hotkey("Up"), |_| false), used);
     }
 
     #[test]

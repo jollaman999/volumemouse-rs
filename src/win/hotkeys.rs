@@ -9,6 +9,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use windows::core::Result;
 
+use super::wheel::HotWheel;
 use crate::config::Settings;
 use crate::hotkey::{Held, Hotkey, Left, Registrar};
 use crate::ui::keys::Slot;
@@ -27,12 +28,13 @@ pub struct Hotkeys {
     held: Held<{ Slot::ALL.len() }>,
     /// Whether the settings window waits for a key: none is held then.
     lent: bool,
+    pub wheel: HotWheel,
 }
 
 impl Hotkeys {
     /// `hwnd` gets WM_HOTKEY and the timers.
     pub fn new(hwnd: HWND) -> Self {
-        Self { hwnd, held: Held::default(), lent: false }
+        Self { hwnd, held: Held::default(), lent: false, wheel: HotWheel::new(hwnd) }
     }
 
     /// Holds the hotkeys in `settings`. Called again for [`KEY_TIMER`].
@@ -45,6 +47,7 @@ impl Hotkeys {
             Left::Taken => Some(TAKEN_MS),
         };
         self.timer(KEY_TIMER, ms);
+        self.wheel.follow(settings.hot_wheel.filter(|_| !self.lent));
     }
 
     /// The hotkeys another program has, a bit for each place in

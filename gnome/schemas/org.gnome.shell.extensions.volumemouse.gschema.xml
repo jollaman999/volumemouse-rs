@@ -108,6 +108,10 @@
       <default>[]</default>
       <summary>Hotkey to switch to the next output device</summary>
     </key>
+    <key name="volumemouse-wheel" type="s">
+      <default>''</default>
+      <summary>Keys held for the wheel to change the volume anywhere, such as Ctrl+Alt</summary>
+    </key>
     <key name="language" enum="org.gnome.shell.extensions.volumemouse.language">
       <default>'system'</default>
       <summary>The language of the menu and the settings</summary>

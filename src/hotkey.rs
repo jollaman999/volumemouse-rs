@@ -48,37 +48,80 @@ pub struct Hotkey {
 
 impl Hotkey {
     /// Reads modifiers in any order and then one key, in any case. None for
-    /// anything else, and for a key other than an F key without Ctrl, Alt or
-    /// Win: that would take typing or selecting from every program.
+    /// anything else.
     pub fn parse(text: &str) -> Option<Self> {
-        let mut parts: Vec<&str> = text.split('+').map(str::trim).collect();
-        let vk = key_code(parts.pop()?)?;
-        let mut h = Self { ctrl: false, alt: false, shift: false, win: false, vk };
-        for part in parts {
-            let on = match part.to_ascii_lowercase().as_str() {
-                "ctrl" => &mut h.ctrl,
-                "alt" => &mut h.alt,
-                "shift" => &mut h.shift,
-                "win" | "cmd" => &mut h.win,
+        let mut parts: Vec<&str> = text.split('+').collect();
+        let vk = key_code(parts.pop()?.trim())?;
+        let Modifiers { ctrl, alt, shift, win } = Modifiers::read(&parts)?;
+        Some(Self { ctrl, alt, shift, win, vk })
+    }
+
+    pub fn modifiers(&self) -> Modifiers {
+        Modifiers { ctrl: self.ctrl, alt: self.alt, shift: self.shift, win: self.win }
+    }
+
+    /// Whether it takes typing or selecting from every other program: a key
+    /// other than an F key, alone or with just Shift.
+    pub fn takes_typing(&self) -> bool {
+        !(self.ctrl || self.alt || self.win || (VK_F1..=VK_F24).contains(&self.vk))
+    }
+}
+
+impl fmt::Display for Hotkey {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        for name in self.modifiers().names() {
+            write!(f, "{name}+")?;
+        }
+        f.write_str(&key_name(self.vk))
+    }
+}
+
+/// The keys held for a hotkey, or for the wheel to turn the volume wherever
+/// the cursor is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+}
+
+impl Modifiers {
+    /// Reads at least one of them, as "Ctrl+Alt". None for anything else.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::read(&text.split('+').collect::<Vec<_>>()).filter(Self::any)
+    }
+
+    fn read(names: &[&str]) -> Option<Self> {
+        let mut all = Self::default();
+        for name in names {
+            let on = match name.trim().to_ascii_lowercase().as_str() {
+                "ctrl" => &mut all.ctrl,
+                "alt" => &mut all.alt,
+                "shift" => &mut all.shift,
+                "win" | "cmd" => &mut all.win,
                 _ => return None,
             };
             if std::mem::replace(on, true) {
                 return None;
             }
         }
-        let modified = h.ctrl || h.alt || h.win;
-        (modified || (VK_F1..=VK_F24).contains(&vk)).then_some(h)
+        Some(all)
+    }
+
+    pub fn any(&self) -> bool {
+        *self != Self::default()
+    }
+
+    fn names(self) -> impl Iterator<Item = &'static str> {
+        let all = [(self.ctrl, "Ctrl"), (self.alt, "Alt"), (self.shift, "Shift"), (self.win, WIN)];
+        all.into_iter().filter(|(on, _)| *on).map(|(_, name)| name)
     }
 }
 
-impl fmt::Display for Hotkey {
+impl fmt::Display for Modifiers {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let modifiers =
-            [(self.ctrl, "Ctrl"), (self.alt, "Alt"), (self.shift, "Shift"), (self.win, WIN)];
-        for (_, name) in modifiers.into_iter().filter(|(on, _)| *on) {
-            write!(f, "{name}+")?;
-        }
-        f.write_str(&key_name(self.vk))
+        f.write_str(&self.names().collect::<Vec<_>>().join("+"))
     }
 }
 
@@ -282,14 +325,48 @@ mod tests {
     #[test]
     fn rejects() {
         for text in [
-            "", " ", "+", "A", "5", "Up", "Space", ";", "Ctrl", "Ctrl+", "+A", "Ctrl++", "Ctrl+Alt",
+            "", " ", "+", "Esc", "Enter", "Shift", "Shift+", "Ctrl", "Ctrl+", "+A", "Ctrl++", "Ctrl+Alt",
             "Ctrl+Ctrl+A", "Win+Cmd+A", "A+Ctrl", "Ctrl+A+B", "Ctrl+F0", "Ctrl+F25", "Ctrl+F01",
-            "Shift+A", "Shift+1", "Shift+Left", "Shift+Space", "Ctrl+Nope",
+            "Shift+Shift+A", "Ctrl+Nope", "Ctrl+Esc",
             "Hyper+A", "Ctrl-A", "Ctrl+\u{ac00}",
         ] {
             assert_eq!(Hotkey::parse(text), None, "{text:?}");
         }
         assert_eq!(printed("Shift+F5").as_deref(), Some("Shift+F5"));
+    }
+
+    #[test]
+    fn a_key_alone_or_with_shift() {
+        for (text, vk, shift) in [
+            ("A", 0x41, false), ("5", 0x35, false), ("Up", 0x26, false), ("Space", 0x20, false),
+            (";", 0xba, false), ("Shift+A", 0x41, true), ("Shift+1", 0x31, true),
+            ("Shift+Left", 0x25, true), ("Shift+Space", 0x20, true),
+        ] {
+            let hotkey = Hotkey { ctrl: false, alt: false, shift, win: false, vk };
+            assert_eq!(Hotkey::parse(text), Some(hotkey));
+            assert_eq!(hotkey.to_string(), text);
+            assert!(hotkey.takes_typing(), "{text}");
+        }
+        for text in ["F9", "Shift+F9", "F24", "Ctrl+A", "Alt+Up", "Win+Shift+1", "Ctrl+Alt+Up"] {
+            assert!(!Hotkey::parse(text).unwrap().takes_typing(), "{text}");
+        }
+    }
+
+    #[test]
+    fn modifiers_alone() {
+        for bits in 1..16 {
+            let on = |bit: u32| bits >> bit & 1 != 0;
+            let all = Modifiers { ctrl: on(0), alt: on(1), shift: on(2), win: on(3) };
+            assert_eq!(Modifiers::parse(&all.to_string()), Some(all));
+        }
+        let ctrl_alt = Modifiers { ctrl: true, alt: true, ..Modifiers::default() };
+        assert_eq!(Modifiers::parse(" alt + CTRL"), Some(ctrl_alt));
+        assert_eq!(ctrl_alt.to_string(), "Ctrl+Alt");
+        assert_eq!(Modifiers::parse("Win"), Modifiers::parse("cmd"));
+        for text in ["", " ", "+", "A", "Ctrl+", "+Ctrl", "Ctrl+Ctrl", "Win+Cmd", "Ctrl+A", "Ctrl+Up"] {
+            assert_eq!(Modifiers::parse(text), None, "{text:?}");
+        }
+        assert!(!Modifiers::default().any());
     }
 
     #[test]

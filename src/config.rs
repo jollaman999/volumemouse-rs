@@ -3,7 +3,7 @@
 
 use std::ops::RangeInclusive;
 
-use crate::hotkey::Hotkey;
+use crate::hotkey::{Hotkey, Modifiers};
 use crate::lang::Lang;
 
 /// The steps the menu offers, in percent.
@@ -90,6 +90,8 @@ pub struct Settings {
     pub hot_mute: Option<Hotkey>,
     pub hot_mic_mute: Option<Hotkey>,
     pub hot_output: Option<Hotkey>,
+    /// The keys held for the wheel to change the volume anywhere.
+    pub hot_wheel: Option<Modifiers>,
     /// None for the language of the OS.
     pub language: Option<Lang>,
     /// Whether to look for new versions without being asked.
@@ -118,6 +120,7 @@ impl Default for Settings {
             hot_mute: None,
             hot_mic_mute: None,
             hot_output: None,
+            hot_wheel: None,
             language: None,
             update_check: true,
             update_hours: 6,
@@ -180,6 +183,7 @@ impl Settings {
             hot_mute: hotkey("HotMute"),
             hot_mic_mute: hotkey("HotMicMute"),
             hot_output: hotkey("HotOutput"),
+            hot_wheel: text("HotWheel").and_then(|t| Modifiers::parse(&t)),
             language: text("Language").and_then(|t| Lang::from_code(&t)),
             update_check: within("UpdateCheck", 0..=1, u32::from(default.update_check)) != 0,
             update_hours: number("UpdateHours")
@@ -189,7 +193,7 @@ impl Settings {
     }
 
     /// Every setting by name, for a store to keep.
-    pub fn values(&self) -> [(&'static str, Value); 20] {
+    pub fn values(&self) -> [(&'static str, Value); 21] {
         let hotkey = |h: Option<Hotkey>| Value::Text(h.map(|h| h.to_string()).unwrap_or_default());
         [
             ("Step", Value::Number(self.step)),
@@ -206,6 +210,7 @@ impl Settings {
             ("HotMute", hotkey(self.hot_mute)),
             ("HotMicMute", hotkey(self.hot_mic_mute)),
             ("HotOutput", hotkey(self.hot_output)),
+            ("HotWheel", Value::Text(self.hot_wheel.map(|m| m.to_string()).unwrap_or_default())),
             ("Language", Value::Text(self.language.map_or("", Lang::code).to_string())),
             ("UpdateCheck", Value::Number(u32::from(self.update_check))),
             ("UpdateHours", Value::Number(self.update_hours)),
@@ -295,13 +300,14 @@ mod tests {
             hot_down: Hotkey::parse("Ctrl+Alt+Down"),
             hot_mute: Hotkey::parse("F9"),
             hot_mic_mute: Hotkey::parse("Shift+Win+M"),
-            hot_output: Hotkey::parse("Ctrl+]"),
+            hot_output: Hotkey::parse("Shift+Left"),
+            hot_wheel: Modifiers::parse("Ctrl+Alt"),
             language: Some(Lang::ZhTw),
             update_check: false,
             update_hours: 168,
         };
         assert!(s.hot_up.is_some() && s.hot_down.is_some() && s.hot_mute.is_some());
-        assert!(s.hot_mic_mute.is_some() && s.hot_output.is_some());
+        assert!(s.hot_mic_mute.is_some() && s.hot_output.is_some() && s.hot_wheel.is_some());
         assert_eq!(read(&s.values()), s);
         assert_eq!(read(&Settings::default().values()), Settings::default());
         for (style, place) in OsdStyle::ALL.into_iter().zip(OsdPlace::ALL) {
@@ -436,6 +442,19 @@ mod tests {
     fn bad_hotkey_is_none() {
         let s = read(&[("HotUp", Value::Text("Ctrl+Nope".into())), ("HotMute", Value::Number(3))]);
         assert_eq!((s.hot_up, s.hot_mute), (None, None));
+    }
+
+    #[test]
+    fn the_wheel_s_keys_are_kept_as_text() {
+        let read = |text: &str| read(&[("HotWheel", Value::Text(text.into()))]).hot_wheel;
+        for text in ["Ctrl", "Ctrl+Alt", "Alt+Shift"] {
+            let s = Settings { hot_wheel: read(text), ..Settings::default() };
+            assert!(s.values().contains(&("HotWheel", Value::Text(text.into()))));
+        }
+        for text in ["", "Up", "Ctrl+Up", "Ctrl+", "Wheel"] {
+            assert_eq!(read(text), None, "{text:?}");
+        }
+        assert!(Settings::default().values().contains(&("HotWheel", Value::Text(String::new()))));
     }
 
     #[test]

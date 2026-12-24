@@ -46,7 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Result, w};
 
-use super::taskbar;
+use super::{taskbar, wheel};
 use crate::turn::{self, Area, Asked, Measurer, Place, Places, Sight, Unseen, Went};
 
 /// Posted when the hook saw the wheel turn: [`seen`] has it.
@@ -188,6 +188,26 @@ fn tell(turn: Seen) -> bool {
     let told = unsafe { PostMessageW(Some(hwnd), WM_WHEEL, WPARAM(0), LPARAM(0)) }.is_ok();
     if !told {
         SEEN.lock().unwrap_or_else(PoisonError::into_inner).retain(|t| t.time != turn.time);
+    }
+    told
+}
+
+/// Keeps a turn that [`super::wheel`]'s hook saw. False when that is too late,
+/// or nobody would count it.
+pub fn keep(event: &MSLLHOOKSTRUCT, patience: u32) -> bool {
+    let made = event.flags & LLMHF_INJECTED != 0;
+    let now = unsafe { GetTickCount() };
+    // A program may give its events any time.
+    let time = if made { now } else { event.time };
+    if now.wrapping_sub(time) >= patience || stuck(now) {
+        return false;
+    }
+    let delta = i32::from((event.mouseData >> 16) as i16);
+    let turn = Seen { time: event.time, delta, pt: event.pt, made, went: Went::Taken, since: now };
+    let told = tell(turn);
+    if told {
+        // The hook here may not get to see it.
+        saw(made, time);
     }
     told
 }
@@ -736,7 +756,7 @@ impl Finder {
 
 /// How long Windows waits for a hook, in milliseconds. It gives an event
 /// that takes longer to the program below, whatever the hook answers.
-fn patience() -> u32 {
+pub fn patience() -> u32 {
     let mut ms = 0u32;
     let mut size = size_of::<u32>() as u32;
     let _ = unsafe {
@@ -827,7 +847,8 @@ unsafe extern "system" fn on_mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
         let now = unsafe { GetTickCount() };
         // A program may give its events any time.
         let time = if made { now } else { event.time };
-        let turned = wp.0 as u32 == WM_MOUSEWHEEL;
+        // Those of the other hook are kept there.
+        let turned = wp.0 as u32 == WM_MOUSEWHEEL && !wheel::takes();
         // The icons move when one comes or goes beside them.
         let wait = (turned && near(pt)).then(|| turn::measure_wait(now.wrapping_sub(time), PATIENCE.get()));
         let measured = wait.flatten().is_some_and(|wait| {

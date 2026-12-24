@@ -1,4 +1,5 @@
-// Turns the volume with the mouse wheel over the top bar.
+// Turns the volume with the mouse wheel over the top bar, and anywhere with
+// the keys set for that held.
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -11,6 +12,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {Audio} from './audio.js';
 import {RELEASES_PAGE, latestVersion} from './github.js';
+import {HotWheel} from './hotwheel.js';
 import {Indicator} from './indicator.js';
 import {wheelDelta} from './input.js';
 import {Osd} from './osd.js';
@@ -51,6 +53,9 @@ export default class Volumemouse extends Extension {
                 return Clutter.EVENT_PROPAGATE;
             }, this);
 
+        this._hotWheel = new HotWheel(this._settings,
+            notches => this._changed(this._audio.step(notches)));
+
         this._hotkeys = [];
         this._addHotkey('volumemouse-up', true, () => this._changed(this._audio.step(1)));
         this._addHotkey('volumemouse-down', true, () => this._changed(this._audio.step(-1)));
@@ -73,6 +78,8 @@ export default class Volumemouse extends Extension {
         for (const name of this._hotkeys)
             Main.wm.removeKeybinding(name);
         this._hotkeys = null;
+        this._hotWheel.destroy();
+        this._hotWheel = null;
         Main.panel.disconnectObject(this);
         this._indicator.destroy();
         this._indicator = null;

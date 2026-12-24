@@ -3,6 +3,7 @@
 import GLib from 'gi://GLib';
 import System from 'system';
 
+import {ALL as KEYS, parse, print as keysText} from '../modifiers.js';
 import {colors, parseColor} from '../osd_colors.js';
 import {ALL, LANGUAGES, forLanguages} from '../text.js';
 import {Accum, capped, nextMute, nextPercent, percent, percentAt} from '../wheel.js';
@@ -153,6 +154,22 @@ test('mute at zero', () => {
     eq(nextMute(user, 100, 100, true, false), off);
     // Raised elsewhere while muted: from then on the user's mute.
     eq(nextMute(zero, 30, 32, true, true), user);
+});
+
+test('keys for the wheel', () => {
+    for (let bits = 1; bits < 128; bits++) {
+        if (bits & ~KEYS)
+            continue;
+        eq(parse(keysText(bits)), bits);
+    }
+    eq(parse('Ctrl+Alt'), 12);
+    eq(keysText(12), 'Ctrl+Alt');
+    eq(keysText(64 | 1), 'Shift+Win');
+    // Num Lock and Caps Lock are none of them.
+    eq(keysText(12 | 2 | 16), 'Ctrl+Alt');
+    for (const text of ['', '?', '+', 'Ctrl+', 'Up', 'Ctrl+Up', 'Ctrl+Ctrl', 'ctrl'])
+        eq(parse(text), 0, text);
+    eq(keysText(0), '');
 });
 
 test('languages', () => {

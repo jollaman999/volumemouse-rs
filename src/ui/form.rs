@@ -66,11 +66,17 @@ pub struct Form {
     pub start: bool,
     /// The function whose hotkey field waits for a key.
     pub waiting: Option<Slot>,
+    /// Whether the wheel's field waits for a turn with keys held.
+    pub wheel_waits: bool,
     pub refused: Option<Refused>,
     /// The hotkeys another program has, by place in [`Slot::ALL`].
     pub missing: [bool; Slot::ALL.len()],
+    /// Whether another program has the wheel with those keys.
+    pub wheel_missing: bool,
     /// Whether hotkeys can be had at all.
     pub works: bool,
+    /// Whether the wheel can be had anywhere on the screen.
+    pub wheel_works: bool,
     /// The hotkeys as the desktop has them, where those may be others.
     pub there: [Option<String>; Slot::ALL.len()],
     /// The defaults were asked for: all of them are to be stored.
@@ -93,9 +99,12 @@ impl Form {
             settings,
             start,
             waiting: None,
+            wheel_waits: false,
             refused: None,
             missing: Default::default(),
+            wheel_missing: false,
             works: true,
+            wheel_works: true,
             there: Default::default(),
             restored: false,
             listed: false,
@@ -112,8 +121,25 @@ impl Form {
             Some(Refused::UsedBy(slot, hotkey)) => Some(t.pair(slot.name(t), hotkey)),
             Some(Refused::Taken) => Some(t.hotkey_taken.to_string()),
             None if !self.works => Some(t.no_hotkeys.to_string()),
-            None => self.missing.contains(&true).then(|| t.hotkey_taken.to_string()),
+            None => (self.wheel_missing || self.missing.contains(&true)).then(|| t.hotkey_taken.to_string()),
         }
+    }
+
+    /// What to know of the hotkeys though they work.
+    pub fn note(&self) -> Option<&'static str> {
+        let t = self.text;
+        let mut s = self.settings;
+        let alone = Slot::ALL.iter().any(|slot| slot.hotkey(&mut s).is_some_and(|h| h.takes_typing()));
+        if alone { Some(t.key_alone) } else { (!self.wheel_works).then_some(t.no_hot_wheel) }
+    }
+
+    /// Whether a field waits for a hotkey or the wheel.
+    pub fn waits(&self) -> bool {
+        self.waiting.is_some() || self.wheel_waits
+    }
+
+    pub fn stop_waiting(&mut self) {
+        (self.waiting, self.wheel_waits) = (None, false);
     }
 
     /// Everything in the window: the tabs, and below them what is on the
@@ -132,7 +158,7 @@ impl Form {
                 let before = self.tab;
                 look::choice(ui, Kind::Tabs, &mut self.tab, &Tab::ALL, &names);
                 if self.tab != before {
-                    self.waiting = None;
+                    self.stop_waiting();
                     self.refused = None;
                 }
             });
@@ -203,7 +229,7 @@ impl Form {
             if ui.add_enabled(changed, Button::new(t.defaults)).clicked() {
                 self.settings = Settings::default();
                 self.restored = true;
-                self.waiting = None;
+                self.stop_waiting();
                 self.refused = None;
             }
         });
@@ -275,10 +301,17 @@ impl Form {
                     row(ui, slot.name(t), None, KEYS_WIDTH, |ui| self.hotkey(ui, slot, missing));
                 });
             }
+            line(ui);
+            ui.add_enabled_ui(self.wheel_works, |ui| {
+                row(ui, t.hot_wheel, None, KEYS_WIDTH, |ui| self.hot_wheel(ui));
+            });
         });
         if let Some(text) = self.warning() {
             ui.add_space(CARD_GAP);
             look::warning(ui, &text);
+        } else if let Some(text) = self.note() {
+            ui.add_space(CARD_GAP / 2.0);
+            note(ui, text);
         }
     }
 
@@ -382,6 +415,31 @@ impl Form {
         if look::clear_button(ui, hotkey.is_some(), t.clear) {
             *slot.hotkey(&mut self.settings) = None;
             self.waiting = None;
+            self.refused = None;
+        }
+    }
+
+    fn hot_wheel(&mut self, ui: &mut Ui) {
+        let (t, keys, waits) = (self.text, self.settings.hot_wheel, self.wheel_waits);
+        let k = look_of(ui);
+        let label = if waits {
+            RichText::new(t.turn_wheel)
+        } else if let Some(keys) = keys {
+            let label = RichText::new(format!("{keys}+{}", t.hot_wheel));
+            if self.wheel_missing { label.color(k.bad) } else { label }
+        } else {
+            RichText::new(t.no_hotkey).color(k.text_dim)
+        };
+        let field = look::key_field(ui, label, waits, FIELD_WIDTH).on_disabled_hover_text(t.no_hot_wheel);
+        if field.clicked() {
+            self.wheel_waits = !waits;
+            self.refused = None;
+        } else if waits && field.clicked_elsewhere() {
+            self.wheel_waits = false;
+        }
+        if look::clear_button(ui, keys.is_some(), t.clear) {
+            self.settings.hot_wheel = None;
+            self.wheel_waits = false;
             self.refused = None;
         }
     }

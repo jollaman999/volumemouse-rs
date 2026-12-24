@@ -10,7 +10,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertSecondButtonReturn, NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventMask, NSEventPhase,
+    NSAlert, NSAlertSecondButtonReturn, NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventPhase,
     NSEventType, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusItem, NSWorkspace,
     NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
     NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
@@ -31,6 +32,7 @@ use super::osd::{self, Osd};
 use super::volume::{Level, Limits, Volume};
 use super::{bar, logic, menu, settings, updater};
 use crate::config::Settings;
+use crate::hotkey::Modifiers;
 use crate::outputs::{Output, Outputs};
 use crate::ui::keys::Slot;
 use crate::wheel::Accum;
@@ -281,16 +283,34 @@ thread_local! {
 fn turned(event: &NSEvent) {
     let cg = event.CGEvent();
     let field = |field| CGEvent::double_value_field(cg.as_deref(), field);
+    let flags = event.modifierFlags();
+    let held = Modifiers {
+        ctrl: flags.contains(NSEventModifierFlags::Control),
+        alt: flags.contains(NSEventModifierFlags::Option),
+        shift: flags.contains(NSEventModifierFlags::Shift),
+        win: flags.contains(NSEventModifierFlags::Command),
+    };
+    let with_keys = held.any() && with_app(|app| app.hotkeys.has_wheel(held, &app.settings)) == Some(true);
+    // macOS has the wheel turn sideways with Shift held.
+    let sideways = with_keys && held.shift && event.scrollingDeltaY() == 0.0;
     let scroll = Scroll {
         count: CGEventSource::counter_for_event_type(
             CGEventSourceStateID::CombinedSessionState,
             CGEventType::ScrollWheel,
         ),
         at: event.timestamp(),
-        delta: event.scrollingDeltaY(),
+        delta: if sideways { event.scrollingDeltaX() } else { event.scrollingDeltaY() },
         precise: event.hasPreciseScrollingDeltas(),
-        accelerated: field(CGEventField::ScrollWheelEventAcceleratedDeltaAxis1),
-        raw: field(CGEventField::ScrollWheelEventRawDeltaAxis1),
+        accelerated: field(if sideways {
+            CGEventField::ScrollWheelEventAcceleratedDeltaAxis2
+        } else {
+            CGEventField::ScrollWheelEventAcceleratedDeltaAxis1
+        }),
+        raw: field(if sideways {
+            CGEventField::ScrollWheelEventRawDeltaAxis2
+        } else {
+            CGEventField::ScrollWheelEventRawDeltaAxis1
+        }),
     };
     let notches = MERGED.with_borrow_mut(|merged| merged.notches(&scroll));
     // A trackpad goes on scrolling by itself once the fingers are off.
@@ -304,7 +324,7 @@ fn turned(event: &NSEvent) {
         event.isDirectionInvertedFromDevice(),
     );
     if units != 0 {
-        with_app(|app| app.wheel(units));
+        with_app(|app| if with_keys { app.turned_with_keys(units) } else { app.wheel(units) });
     }
 }
 
@@ -356,6 +376,15 @@ impl App {
         match spot {
             Some(spot) => self.osd.show(&self.settings, spot, level.percent, level.muted),
             None => self.osd.update(level.percent, level.muted),
+        }
+    }
+
+    /// The wheel turned anywhere with the keys set for it held.
+    fn turned_with_keys(&mut self, units: i32) {
+        let notches = self.accum.feed(units);
+        if notches != 0 {
+            let level = self.audio.step(notches, self.settings.step, self.limits());
+            self.show_beside_bar(level);
         }
     }
 

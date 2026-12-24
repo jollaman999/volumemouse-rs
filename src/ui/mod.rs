@@ -15,12 +15,12 @@ use std::sync::Arc;
 use eframe::egui::{self, vec2};
 
 use crate::config::{Settings, Theme, Value};
-use crate::hotkey::Hotkey;
+use crate::hotkey::{Hotkey, Modifiers};
 use crate::icon;
 use crate::lang::Lang;
 use crate::text;
 use form::{Form, Tab};
-use keys::{Keys, Press};
+use keys::{Keys, Press, Refused};
 use update::{Ask, Updates};
 
 /// A font in a file.
@@ -53,6 +53,27 @@ pub trait Host {
     /// The hotkeys the running program could not take as another program
     /// has them, by place in [`keys::Slot::ALL`].
     fn hotkeys_missing(&self) -> [bool; 5];
+    /// The modifiers held as the wheel turned, with `told` the window's own
+    /// word on them. Asked for right after a look at all keys.
+    fn modifiers(&self, _told: egui::Modifiers) -> Modifiers {
+        keys::modifiers(|vk| self.key_down(vk))
+    }
+    /// The modifiers now held were used to set the wheel's: letting go of
+    /// them is not to open a menu.
+    fn wheel_set(&self) {}
+    /// Whether another program has the wheel with these keys held.
+    fn wheel_taken(&self, _keys: Modifiers) -> bool {
+        false
+    }
+    /// Whether the running program could not take the wheel as another
+    /// program has it.
+    fn wheel_missing(&self) -> bool {
+        false
+    }
+    /// Whether programs can have the wheel anywhere on the screen.
+    fn wheel_works(&self) -> bool {
+        true
+    }
     /// Whether the desktop has hotkeys for programs at all.
     fn hotkeys_work(&self) -> bool {
         true
@@ -348,6 +369,8 @@ struct Window<'a> {
     stored: (Settings, bool),
     read_at: f64,
     keys: Keys,
+    /// The modifiers told with a turn of the wheel not looked at yet.
+    turned: Option<egui::Modifiers>,
     /// When the running program was last told to let go of its hotkeys.
     lent_at: Option<f64>,
     /// The height of everything in the window.
@@ -376,6 +399,7 @@ impl<'a> Window<'a> {
         let stored = (host.load(), host.starts_at_sign_in());
         let mut form = Form::new(text::of(drawn.shown), stored.0, stored.1);
         form.no_font.clone_from(&drawn.no_font);
+        form.wheel_works = host.wheel_works();
         Self {
             host,
             form,
@@ -383,6 +407,7 @@ impl<'a> Window<'a> {
             stored,
             read_at: 0.0,
             keys: Keys::default(),
+            turned: None,
             lent_at: None,
             height,
             fitted: None,
@@ -500,15 +525,16 @@ impl<'a> Window<'a> {
             false
         } else if now - self.read_at >= READ_EVERY {
             let form = &self.form;
-            let before = (self.stored, form.missing, form.works, form.there.clone());
+            let before = (self.stored, form.missing, form.wheel_missing, form.works, form.there.clone());
             self.stored = (self.host.load(), self.host.starts_at_sign_in());
             (self.form.settings, self.form.start) = self.stored;
             self.form.missing = self.host.hotkeys_missing();
+            self.form.wheel_missing = self.host.wheel_missing();
             self.form.works = self.host.hotkeys_work();
             self.form.there = self.host.hotkeys_there();
             self.read_at = now;
             let form = &self.form;
-            before != (self.stored, form.missing, form.works, form.there.clone())
+            before != (self.stored, form.missing, form.wheel_missing, form.works, form.there.clone())
         } else {
             false
         }
@@ -540,7 +566,7 @@ impl<'a> Window<'a> {
 
     /// Has the hotkeys do nothing for as long as a field waits.
     fn lend(&mut self, now: f64) {
-        if self.form.waiting.is_none() {
+        if !self.form.waits() {
             if self.lent_at.take().is_some() {
                 self.host.lend_hotkeys(false);
             }
@@ -567,24 +593,43 @@ impl<'a> Window<'a> {
         }
     }
 
-    /// Takes the hotkey pressed for the waiting field, if any.
+    /// Takes the hotkey pressed for the waiting field, if any, or the keys
+    /// the wheel turned with.
     fn listen(&mut self, focused: bool) {
-        let Some(slot) = self.form.waiting else {
+        let turned = self.turned.take();
+        if !self.form.waits() {
             self.keys = Keys::default();
             return;
-        };
+        }
         if !focused {
-            self.form.waiting = None;
+            self.form.stop_waiting();
             return;
         }
-        match self.keys.pressed(|vk| self.host.key_down(vk)) {
-            Some(Press::Cancel) => self.form.waiting = None,
-            Some(Press::Hotkey(hotkey)) => {
+        match (self.keys.pressed(|vk| self.host.key_down(vk)), self.form.waiting) {
+            (Some(Press::Cancel), _) => self.form.stop_waiting(),
+            (Some(Press::Hotkey(hotkey)), Some(slot)) => {
                 self.form.waiting = None;
                 let taken = |h| self.host.hotkey_taken(h);
                 self.form.refused = slot.put(&mut self.form.settings, hotkey, taken).err();
             }
-            None => {}
+            (_, None) => {
+                let held = turned.map(|told| self.host.modifiers(told));
+                if let Some(keys) = held.filter(Modifiers::any) {
+                    self.take_wheel(keys);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn take_wheel(&mut self, keys: Modifiers) {
+        self.form.wheel_waits = false;
+        self.host.wheel_set();
+        // The running program may hold its own itself.
+        if self.form.settings.hot_wheel != Some(keys) && self.host.wheel_taken(keys) {
+            self.form.refused = Some(Refused::Taken);
+        } else {
+            self.form.settings.hot_wheel = Some(keys);
         }
     }
 }
@@ -664,11 +709,21 @@ fn with_changes(latest: Settings, before: &Settings, after: &Settings) -> Settin
 
 impl eframe::App for Window<'_> {
     /// Keeps the keys meant for a hotkey from moving the focus or pressing
-    /// a button.
+    /// a button, and the wheel meant for one from scrolling.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
         self.host.told(&input.events);
-        if self.form.waiting.is_some() {
+        if self.form.waits() {
             input.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
+        }
+        if self.form.wheel_waits {
+            input.events.retain(|e| {
+                if let egui::Event::MouseWheel { delta, modifiers, .. } = e
+                    && *delta != egui::Vec2::ZERO
+                {
+                    self.turned = Some(*modifiers);
+                }
+                !matches!(e, egui::Event::MouseWheel { .. })
+            });
         }
     }
 
@@ -697,7 +752,7 @@ impl eframe::App for Window<'_> {
             ctx.set_theme(theme);
             ctx.request_repaint();
         }
-        if changed || self.form.waiting.is_some() || self.form.asked.is_some() {
+        if changed || self.form.waits() || self.form.asked.is_some() {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after_secs(self.next_look(now) as f32);
@@ -706,7 +761,7 @@ impl eframe::App for Window<'_> {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.store();
-        self.form.waiting = None;
+        self.form.stop_waiting();
         self.lend(0.0);
         // Quit from the menu, macOS ends the process after this.
         if cfg!(target_os = "macos") {
@@ -758,6 +813,7 @@ mod tests {
         taken: Cell<bool>,
         lent: RefCell<Vec<bool>>,
         missing: Cell<[bool; 5]>,
+        wheel_missing: Cell<bool>,
         held: Cell<bool>,
         fonts: Vec<FontFile>,
         restarts: Cell<u32>,
@@ -794,6 +850,12 @@ mod tests {
         }
         fn hotkeys_missing(&self) -> [bool; 5] {
             self.missing.get()
+        }
+        fn wheel_taken(&self, _: Modifiers) -> bool {
+            self.taken.get()
+        }
+        fn wheel_missing(&self) -> bool {
+            self.wheel_missing.get()
         }
         fn button_down(&self) -> bool {
             self.held.get()
@@ -925,7 +987,8 @@ mod tests {
             hot_down: Hotkey::parse("Ctrl+Alt+Down"),
             hot_mute: Hotkey::parse("F9"),
             hot_mic_mute: Hotkey::parse("Shift+Win+M"),
-            hot_output: Hotkey::parse("Ctrl+]"),
+            hot_output: Hotkey::parse("Shift+Left"),
+            hot_wheel: Modifiers::parse("Ctrl+Alt"),
             language: Some(Lang::ZhTw),
             update_check: false,
             update_hours: 168,
@@ -1021,6 +1084,74 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_field_takes_the_wheel_with_keys_held() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        let turn = |w: &mut Window, down: &[u16]| {
+            *host.down.borrow_mut() = down.to_vec();
+            w.turned = Some(egui::Modifiers::NONE);
+            w.listen(true);
+            (w.form.settings.hot_wheel, w.form.wheel_waits)
+        };
+        let [ctrl_alt, shift] = ["Ctrl+Alt", "Shift"].map(Modifiers::parse);
+        // Not while no field waits, nor without a key.
+        assert_eq!(turn(&mut w, &[0x11, 0x12]), (None, false));
+        w.form.wheel_waits = true;
+        assert_eq!(turn(&mut w, &[]), (None, true));
+        assert_eq!(turn(&mut w, &[0x11, 0x12]), (ctrl_alt, false));
+        // A key alone is none for the wheel, and Escape gives up.
+        w.form.wheel_waits = true;
+        host.down.borrow_mut().clear();
+        w.listen(true);
+        *host.down.borrow_mut() = vec![0x26];
+        w.listen(true);
+        assert!(w.form.wheel_waits);
+        host.down.borrow_mut().push(0x1b);
+        w.listen(true);
+        assert_eq!((w.form.settings.hot_wheel, w.form.wheel_waits), (ctrl_alt, false));
+        // Of another program, but for the keys the running one has.
+        host.taken.set(true);
+        w.form.wheel_waits = true;
+        assert_eq!(turn(&mut w, &[0x11, 0x12]), (ctrl_alt, false));
+        assert_eq!(w.form.refused, None);
+        w.form.wheel_waits = true;
+        assert_eq!(turn(&mut w, &[0x10]), (ctrl_alt, false));
+        assert_eq!(w.form.refused, Some(Refused::Taken));
+        host.taken.set(false);
+        w.form.wheel_waits = true;
+        assert_eq!(turn(&mut w, &[0x10]), (shift, false));
+        // The hotkeys are other settings.
+        assert_eq!((w.form.settings.hot_up, w.form.settings.hot_down), (None, None));
+        w.form.wheel_waits = true;
+        w.listen(false);
+        assert!(!w.form.wheel_waits);
+    }
+
+    #[test]
+    fn a_key_alone_is_told_of() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        let t = w.form.text;
+        for (hotkey, note) in [
+            ("F9", None),
+            ("Ctrl+Up", None),
+            ("Up", Some(t.key_alone)),
+            ("Shift+A", Some(t.key_alone)),
+        ] {
+            w.form.settings.hot_mic_mute = Hotkey::parse(hotkey);
+            assert_eq!(w.form.note(), note, "{hotkey}");
+        }
+        w.form.wheel_works = false;
+        assert_eq!(w.form.note(), Some(t.key_alone));
+        w.form.settings.hot_mic_mute = None;
+        assert_eq!(w.form.note(), Some(t.no_hot_wheel));
+        // The wheel of another program.
+        host.wheel_missing.set(true);
+        assert!(w.sync(READ_EVERY, false));
+        assert_eq!(w.form.warning().as_deref(), Some(t.hotkey_taken));
+    }
+
+    #[test]
     fn hotkeys_are_lent_while_a_field_waits() {
         let host = Fake::default();
         let mut w = window(&host);
@@ -1036,6 +1167,9 @@ mod tests {
         w.lend(1.6);
         w.lend(1.7);
         assert_eq!(*host.lent.borrow(), [true, true, false]);
+        w.form.wheel_waits = true;
+        w.lend(1.8);
+        assert_eq!(*host.lent.borrow(), [true, true, false, true]);
     }
 
     #[test]
@@ -1221,13 +1355,15 @@ mod tests {
                 (&sliders[..], beside(look::SLIDER_WIDTH)),
                 (&lists[..], beside(look::FIELD_WIDTH)),
                 (&hotkeys[..], beside(look::FIELD_WIDTH + 34.0)),
+                (&[t.hot_wheel][..], beside(look::FIELD_WIDTH + 34.0)),
+                (&[t.key_alone, t.no_hot_wheel][..], row),
                 (&[t.keep_mute, t.start, t.update_check][..], beside(36.0)),
                 (&[t.theme][..], beside(themes + 6.0)),
                 (&[t.osd_color][..], beside(look::swatches_width(7))),
                 (&[t.osd_back][..], beside(back)),
                 // With the arrow.
                 (&choices[..], look::FIELD_WIDTH - padding - 8.0 - 14.0),
-                (&[t.press_key, t.no_hotkey][..], look::FIELD_WIDTH - padding),
+                (&[t.press_key, t.turn_wheel, t.no_hotkey][..], look::FIELD_WIDTH - padding),
                 (&[t.defaults, t.check_now, update_to.as_str()][..], row - padding),
                 (&states[..], row - 16.0),
                 (&[t.open_downloads][..], row),
@@ -1288,8 +1424,7 @@ mod tests {
             form.tab = Tab::Hotkeys;
             form.works = false;
             let height = height_of(&mut form, &fonts);
-            // With room for one more row.
-            assert!(height + look::ROW_HEIGHT <= room, "{lang:?} hotkeys: {height} > {room}");
+            assert!(height <= room, "{lang:?} hotkeys: {height} > {room}");
         }
     }
 

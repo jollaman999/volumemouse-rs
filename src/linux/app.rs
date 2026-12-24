@@ -267,9 +267,14 @@ impl Desktop {
 
     fn hotkeys(&self) -> HotkeyState {
         match self {
-            Self::X11(s) => HotkeyState { taken: s.hotkeys.taken(), ..HotkeyState::default() },
+            Self::X11(s) => HotkeyState {
+                taken: s.hotkeys.taken(),
+                wheel_taken: s.hotkeys.wheel_taken(),
+                ..HotkeyState::default()
+            },
             Self::Wayland { hotkeys: Portal::Ready(hotkeys), .. } => {
-                HotkeyState { works: hotkeys.works(), taken: hotkeys.taken(), there: hotkeys.bound() }
+                let (works, taken, there) = (hotkeys.works(), hotkeys.taken(), hotkeys.bound());
+                HotkeyState { works, taken, there, ..HotkeyState::default() }
             }
             Self::Wayland { hotkeys: Portal::Starting, .. } => HotkeyState::default(),
             Self::Wayland { hotkeys: Portal::Missing, .. } => {
@@ -386,6 +391,10 @@ impl App {
         }
         match event {
             X11Event::ButtonPress(e) => {
+                if let Some(units) = s.hotkeys.turned(&s.x, &e) {
+                    self.turned_with_keys(units);
+                    return;
+                }
                 let units = match e.detail {
                     WHEEL_UP => NOTCH,
                     WHEEL_DOWN => -NOTCH,
@@ -439,6 +448,16 @@ impl App {
                 s.osd.show(&s.x, &self.settings, Some(bar), cursor, content(level));
             }
             (desktop, _) => desktop.show(&self.settings, content(level)),
+        }
+    }
+
+    /// The wheel turned anywhere with the keys set for it held.
+    fn turned_with_keys(&mut self, units: i32) {
+        let notches = self.notches(units);
+        if notches != 0
+            && let Some(level) = self.audio.step(notches, &self.settings)
+        {
+            self.show(content(level));
         }
     }
 

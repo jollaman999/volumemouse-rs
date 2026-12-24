@@ -21,7 +21,7 @@ use super::logic::HotkeyState;
 use super::x11::X11;
 use super::{Event, fonts, hotkeys, keys, logic};
 use crate::config::{Settings, Value};
-use crate::hotkey::Hotkey;
+use crate::hotkey::{Hotkey, Modifiers};
 use crate::lang::Lang;
 use crate::ui::keys::Slot;
 use crate::ui::{self, FontFile, Host};
@@ -475,6 +475,21 @@ impl Host for Linux {
         self.x.as_ref().is_some_and(|x| hotkeys::is_taken(x, hotkey))
     }
 
+    fn wheel_taken(&self, keys: Modifiers) -> bool {
+        self.x.as_ref().is_some_and(|x| hotkeys::wheel_is_taken(x, keys))
+    }
+
+    /// As told with the hotkeys last asked for.
+    fn wheel_missing(&self) -> bool {
+        self.hotkeys.borrow().wheel_taken
+    }
+
+    /// Wayland has nothing a program could get the wheel over the windows of
+    /// others with, and the portal's hotkeys are of keys alone.
+    fn wheel_works(&self) -> bool {
+        self.x.is_some()
+    }
+
     fn hotkeys_missing(&self) -> [bool; Slot::ALL.len()] {
         let state = ask(Request::Hotkeys).and_then(|answer| HotkeyState::parse(&answer));
         self.hotkeys.replace(state.unwrap_or_default());
@@ -517,7 +532,8 @@ mod tests {
             osd_style: OsdStyle::Vertical,
             osd_last: OsdStyle::Vertical,
             hot_up: Hotkey::parse("Ctrl+="),
-            hot_mute: Hotkey::parse("F9"),
+            hot_mute: Hotkey::parse("Shift+Left"),
+            hot_wheel: Modifiers::parse("Ctrl+Alt"),
             ..Settings::default()
         };
         assert_eq!(parse(&print(&s)), s);

@@ -10,11 +10,33 @@ import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {RELEASES_PAGE, latestVersion} from './github.js';
+import {ASKED, WIN, print} from './modifiers.js';
 import {colors, hex, parseColor} from './osd_colors.js';
 import {LANGUAGES, text} from './text.js';
 import {Check, HOURS} from './updates.js';
 
+/** Where the wheel's keys are kept. */
+const KEY = 'volumemouse-wheel';
+
+const SUPER = [Gdk.KEY_Super_L, Gdk.KEY_Super_R];
+
 const isFunctionKey = keyval => keyval >= Gdk.KEY_F1 && keyval <= Gdk.KEY_F35;
+
+const ARROWS = [Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Left, Gdk.KEY_Right];
+
+/** Without these no window could be used any more. */
+const NOT_ALONE = [Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_ISO_Enter, Gdk.KEY_Tab,
+    Gdk.KEY_ISO_Left_Tab, Gdk.KEY_BackSpace];
+
+const isAlone = mods => !(mods & ~Gdk.ModifierType.SHIFT_MASK);
+
+/** GTK takes no arrow key alone. */
+const isValid = (keyval, mods) => ARROWS.includes(keyval) ||
+    Gtk.accelerator_valid(keyval, mods) && !(isAlone(mods) && NOT_ALONE.includes(keyval));
+
+/** Whether the hotkey takes typing or selecting from every other program. */
+const takesTyping = (keyval, mods) =>
+    isAlone(mods) && !isFunctionKey(keyval);
 
 /** Where GNOME keeps its own hotkeys. */
 const GNOME_KEYS = [
@@ -90,7 +112,9 @@ class VolumemouseHotkeyRow extends Adw.ActionRow {
         this._label.label = this._waiting
             ? text(this._settings).pressKey : ok ? Gtk.accelerator_get_label(keyval, mods) : '';
         this._clear.sensitive = Boolean(accel);
-        this.subtitle = ok && usedByGnome(accel) ? text(this._settings).hotkeyTaken : '';
+        const t = text(this._settings);
+        this.subtitle = !ok ? '' : usedByGnome(accel) ? t.hotkeyTaken
+            : takesTyping(keyval, mods) ? t.keyAlone : '';
     }
 
     _wait(on) {
@@ -113,16 +137,12 @@ class VolumemouseHotkeyRow extends Adw.ActionRow {
         const [found, key] = this.get_display().translate_key(keycode, 0, 0);
         const keyval = Gdk.keyval_to_lower(key);
         const mods = state & Gtk.accelerator_get_default_mod_mask();
-        if (!found || !Gtk.accelerator_valid(keyval, mods))
+        if (!found || !isValid(keyval, mods))
             return Gdk.EVENT_STOP;
         if (keyval === Gdk.KEY_Escape && !mods) {
             this._wait(false);
             return Gdk.EVENT_STOP;
         }
-        // Without a modifier, or with Shift alone, it would take the key from
-        // every program.
-        if (!(mods & ~Gdk.ModifierType.SHIFT_MASK) && !isFunctionKey(keyval))
-            return Gdk.EVENT_STOP;
         const accel = Gtk.accelerator_name(keyval, mods);
         for (const other of this._others) {
             if (this._settings.get_strv(other).includes(accel))
@@ -130,6 +150,103 @@ class VolumemouseHotkeyRow extends Adw.ActionRow {
         }
         this._wait(false);
         this._settings.set_strv(this._key, [accel]);
+        return Gdk.EVENT_STOP;
+    }
+});
+
+/** The wheel's row: a click waits for a turn with keys held. */
+const WheelRow = GObject.registerClass(
+class VolumemouseWheelRow extends Adw.ActionRow {
+    constructor(settings) {
+        const t = text(settings);
+        super({title: t.hotWheel, activatable: true});
+        this._settings = settings;
+        this._label = new Gtk.Label({valign: Gtk.Align.CENTER, css_classes: ['dim-label']});
+        this.add_suffix(this._label);
+        this._clear = new Gtk.Button({
+            icon_name: 'edit-clear-symbolic',
+            tooltip_text: t.clear,
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+        });
+        this._clear.connect('clicked', () => {
+            this._wait(false);
+            settings.set_string(KEY, '');
+        });
+        this.add_suffix(this._clear);
+
+        const keys = new Gtk.EventControllerKey({propagation_phase: Gtk.PropagationPhase.CAPTURE});
+        keys.connect('key-pressed', (_c, keyval) => {
+            if (!this._waiting)
+                return Gdk.EVENT_PROPAGATE;
+            if (keyval === Gdk.KEY_Escape)
+                this._wait(false);
+            else if (SUPER.includes(keyval))
+                settings.set_string(KEY, ASKED);
+            return Gdk.EVENT_STOP;
+        });
+        keys.connect('key-released', (_c, keyval) => {
+            if (this._waiting && SUPER.includes(keyval))
+                settings.set_string(KEY, '');
+        });
+        this.add_controller(keys);
+        const wheel = new Gtk.EventControllerScroll({
+            flags: Gtk.EventControllerScrollFlags.BOTH_AXES,
+            propagation_phase: Gtk.PropagationPhase.CAPTURE,
+        });
+        wheel.connect('scroll', () => this._turned(wheel.get_current_event_state()));
+        this.add_controller(wheel);
+        const focus = new Gtk.EventControllerFocus();
+        focus.connect('leave', () => this._wait(false));
+        this.add_controller(focus);
+        this.connect('unmap', () => this._wait(false));
+
+        this.connect('activated', () => {
+            this.grab_focus();
+            this._wait(true);
+        });
+        settings.connect(`changed::${KEY}`, () => {
+            const now = settings.get_string(KEY);
+            if (this._waiting && now && now !== ASKED) {
+                this._before = now;
+                this._wait(false);
+            }
+            this._sync();
+        });
+        this._sync();
+    }
+
+    _sync() {
+        const t = text(this._settings);
+        const keys = this._settings.get_string(KEY);
+        this._label.label = this._waiting ? t.turnWheel : keys ? `${keys}+${t.hotWheel}` : '';
+        this._clear.sensitive = Boolean(keys);
+    }
+
+    /** The extension lets go of the wheel meanwhile, or it would not come here. */
+    _wait(on) {
+        if (Boolean(this._waiting) === on)
+            return;
+        this._waiting = on;
+        if (on) {
+            const before = this._settings.get_string(KEY);
+            this._before = before === ASKED ? '' : before;
+            this._settings.set_string(KEY, '');
+        } else {
+            this._settings.set_string(KEY, this._before);
+        }
+        this._sync();
+    }
+
+    _turned(state) {
+        if (!this._waiting)
+            return Gdk.EVENT_PROPAGATE;
+        // GTK has another bit for Super than GNOME Shell.
+        const keys = print(state & Gdk.ModifierType.SUPER_MASK ? state | WIN : state & ~WIN);
+        if (keys) {
+            this._before = keys;
+            this._wait(false);
+        }
         return Gdk.EVENT_STOP;
     }
 });
@@ -227,6 +344,7 @@ export default class VolumemousePreferences extends ExtensionPreferences {
             hotkeys.add(new HotkeyRow(settings, key, title,
                 Object.keys(names).filter(k => k !== key)));
         }
+        hotkeys.add(new WheelRow(settings));
 
         const updates = group(t.updates);
         updates.add(this._versionRow(window, settings, t));

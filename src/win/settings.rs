@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use super::{hotkeys, tray};
+use super::{hotkeys, tray, wheel};
 use crate::config::{Settings, Value};
 use crate::hotkey::Hotkey;
 use crate::lang::{self, Lang};
@@ -303,6 +303,10 @@ impl Host for Windows {
             }
             taken
         }
+    }
+
+    fn wheel_set(&self) {
+        wheel::mask();
     }
 
     fn hotkeys_missing(&self) -> [bool; 5] {

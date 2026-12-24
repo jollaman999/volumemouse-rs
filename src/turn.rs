@@ -385,6 +385,10 @@ pub enum Went {
     Beside,
     /// To what else is there.
     On,
+    /// Nowhere, wherever the cursor was: the keys set for the wheel are held.
+    /// Not by [`Sight::went`].
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Taken,
 }
 
 /// What the hook knows of a turn.

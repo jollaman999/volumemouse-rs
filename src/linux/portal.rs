@@ -697,6 +697,9 @@ mod tests {
     fn triggers() {
         for (text, expected) in [
             ("Ctrl+Alt+Up", "CTRL+ALT+Up"),
+            ("Up", "Up"),
+            ("Shift+Down", "SHIFT+Down"),
+            ("A", "a"),
             ("Win+Shift+M", "SHIFT+LOGO+m"),
             ("Ctrl+Alt+Shift+Win+PageDown", "CTRL+ALT+SHIFT+LOGO+Page_Down"),
             ("F9", "F9"),

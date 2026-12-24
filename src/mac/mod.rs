@@ -3,7 +3,8 @@
 //!
 //! The wheel comes through NSEvent's monitors, which get a copy of each
 //! event and need no permission for the mouse. An event tap would need the
-//! user to allow Input Monitoring or Accessibility.
+//! user to allow Input Monitoring or Accessibility. So the wheel turned with
+//! the keys set for it held also scrolls what is below.
 
 #[cfg(target_os = "macos")]
 mod app;

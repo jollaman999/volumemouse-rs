@@ -18,7 +18,7 @@ use super::app::{self, Awake};
 use super::keys;
 use super::logic::Repeat;
 use crate::config::Settings;
-use crate::hotkey::{Held, Hotkey, Left, Registrar};
+use crate::hotkey::{Held, Hotkey, Left, Modifiers, Registrar};
 use crate::ui::keys::Slot;
 
 /// How soon a hotkey something else has is tried again, in seconds.
@@ -132,6 +132,11 @@ impl Hotkeys {
     /// Those something else has, by place in [`Slot::ALL`].
     pub fn taken(&self) -> [bool; Slot::ALL.len()] {
         self.held.taken()
+    }
+
+    /// Whether the wheel turned with these keys held is to change the volume.
+    pub fn has_wheel(&self, held: Modifiers, settings: &Settings) -> bool {
+        !self.lent && settings.hot_wheel == Some(held)
     }
 
     /// Lets go of the hotkeys, or takes them back.

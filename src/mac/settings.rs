@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
-use eframe::egui::{Rect, pos2};
+use eframe::egui::{self, Rect, pos2};
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
@@ -28,7 +28,7 @@ use objc2_foundation::{
 
 use super::{ID, bar, hotkeys, keys, logic, menu};
 use crate::config::{Settings, Value};
-use crate::hotkey::Hotkey;
+use crate::hotkey::{Hotkey, Modifiers};
 use crate::lang::{self, Lang};
 use crate::text::{self, Text};
 use crate::ui::keys::Slot;
@@ -449,6 +449,11 @@ impl Host for Mac {
         pressed.asked.set(Some(Instant::now()));
         let code = if vk == VK_ESC { Some(CODE_ESC) } else { keys::key_code(vk) };
         typed.is_down(vk, code)
+    }
+
+    /// The keys looked at are those pressed with another one.
+    fn modifiers(&self, told: egui::Modifiers) -> Modifiers {
+        Modifiers { ctrl: told.ctrl, alt: told.alt, shift: told.shift, win: told.mac_cmd }
     }
 
     fn hotkey_taken(&self, hotkey: Hotkey) -> bool {
