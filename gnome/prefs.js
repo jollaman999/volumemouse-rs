@@ -10,6 +10,7 @@ import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {RELEASES_PAGE, latestVersion} from './github.js';
+import {colors, hex, parseColor} from './osd_colors.js';
 import {LANGUAGES, text} from './text.js';
 import {Check, HOURS} from './updates.js';
 
@@ -210,6 +211,9 @@ export default class VolumemousePreferences extends ExtensionPreferences {
         osd.add(spin('osd-size', `${t.osdSize} (%)`, 5));
         osd.add(spin('osd-ms', `${t.osdTime} (ms)`, 100));
         osd.add(this._colorRow(settings, t.osdColor));
+        osd.add(combo('theme', t.osdTheme, [t.themeSystem, t.themeLight, t.themeDark]));
+        osd.add(this._backRow(settings, t));
+        osd.add(spin('osd-opacity', `${t.osdOpacity} (%)`, 5));
 
         const hotkeys = group(t.hotkeys);
         const names = {
@@ -293,7 +297,8 @@ export default class VolumemousePreferences extends ExtensionPreferences {
         return row;
     }
 
-    _colorRow(settings, title) {
+    /** A button with a color; `chosen` gets the one the user picks. */
+    _colorButton(title, chosen) {
         const button = new Gtk.ColorDialogButton({
             dialog: new Gtk.ColorDialog({title, with_alpha: false}),
             valign: Gtk.Align.CENTER,
@@ -302,22 +307,64 @@ export default class VolumemousePreferences extends ExtensionPreferences {
             const {red, green, blue} = button.rgba;
             return [red, green, blue].reduce((rgb, c) => rgb * 256 + Math.round(c * 255), 0);
         };
-        const sync = () => {
-            const rgb = settings.get_uint('osd-color');
+        const show = rgb => {
             if (rgb === shown())
                 return;
             const rgba = new Gdk.RGBA();
-            rgba.parse(`#${rgb.toString(16).padStart(6, '0')}`);
+            rgba.parse(hex(rgb));
             button.rgba = rgba;
         };
+        button.connect('notify::rgba', () => chosen(shown()));
+        return [button, show];
+    }
+
+    _colorRow(settings, title) {
+        const [button, show] = this._colorButton(title, rgb => {
+            if (rgb !== settings.get_uint('osd-color'))
+                settings.set_uint('osd-color', rgb);
+        });
+        const sync = () => show(settings.get_uint('osd-color'));
         sync();
         settings.connect('changed::osd-color', sync);
-        button.connect('notify::rgba', () => {
-            if (shown() !== settings.get_uint('osd-color'))
-                settings.set_uint('osd-color', shown());
-        });
         const row = new Adw.ActionRow({title, activatable_widget: button});
         row.add_suffix(button);
+        return row;
+    }
+
+    /** The background: that of the theme, or a color of its own. */
+    _backRow(settings, t) {
+        const row = new Adw.ComboRow({
+            title: t.osdBack,
+            model: Gtk.StringList.new([t.osdBackTheme, t.otherColor]),
+        });
+        const stored = () => parseColor(settings.get_string('osd-back'));
+        const store = rgb => settings.set_string('osd-back', hex(rgb).slice(1).toUpperCase());
+        const [button, show] = this._colorButton(t.osdBack, rgb => {
+            if (stored() !== null && rgb !== stored())
+                store(rgb);
+        });
+        row.add_suffix(button);
+        const sync = () => {
+            const rgb = stored();
+            button.visible = rgb !== null;
+            if (rgb !== null)
+                show(rgb);
+            row.selected = rgb === null ? 0 : 1;
+        };
+        sync();
+        settings.connect('changed::osd-back', sync);
+        row.connect('notify::selected', () => {
+            if (row.selected === (stored() === null ? 0 : 1))
+                return;
+            if (row.selected === 0) {
+                settings.set_string('osd-back', '');
+                return;
+            }
+            // Starts from what the window has now.
+            const theme = settings.get_string('theme');
+            const dark = theme === 'system' ? Adw.StyleManager.get_default().dark : theme === 'dark';
+            store(colors(dark, null).back);
+        });
         return row;
     }
 }

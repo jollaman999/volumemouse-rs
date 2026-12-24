@@ -17,6 +17,11 @@
     <value nick="top" value="2"/>
     <value nick="center" value="3"/>
   </enum>
+  <enum id="org.gnome.shell.extensions.volumemouse.theme">
+    <value nick="system" value="0"/>
+    <value nick="light" value="1"/>
+    <value nick="dark" value="2"/>
+  </enum>
   <enum id="org.gnome.shell.extensions.volumemouse.language">
     <value nick="system" value="0"/>
     <value nick="en" value="1"/>
@@ -69,6 +74,19 @@
       <range min="0" max="16777215"/>
       <default>0x0078d4</default>
       <summary>The bar's color, 0xRRGGBB</summary>
+    </key>
+    <key name="osd-back" type="s">
+      <default>''</default>
+      <summary>The volume window's background, RRGGBB, or empty for that of the theme</summary>
+    </key>
+    <key name="osd-opacity" type="u">
+      <range min="20" max="100"/>
+      <default>92</default>
+      <summary>Percent of the volume window's opacity, of the background alone</summary>
+    </key>
+    <key name="theme" enum="org.gnome.shell.extensions.volumemouse.theme">
+      <default>'system'</default>
+      <summary>The colors of the volume window</summary>
     </key>
     <key name="volumemouse-up" type="as">
       <default>[]</default>

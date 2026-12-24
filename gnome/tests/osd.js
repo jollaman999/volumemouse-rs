@@ -29,6 +29,7 @@ class Actor {
     x = 0;
     y = 0;
     handlers = {};
+    children = [];
 
     constructor(props = {}) {
         Object.assign(this, props);
@@ -46,7 +47,10 @@ class Actor {
         this.style = style;
     }
 
-    add_child() {}
+    add_child(child) {
+        this.children.push(child);
+    }
+
     set_child() {}
 
     connect(signal, run) {
@@ -58,6 +62,9 @@ class Actor {
             shown = null;
     }
 }
+
+/** What the session has. */
+const system = {color_scheme: 1, connectObject() {}, disconnectObject() {}};
 
 /** The window on the screen, and the last label and icon made for one. */
 let shown = null;
@@ -73,6 +80,8 @@ globalThis.fakeShell = {
     },
     St: {
         ThemeContext: {get_for_stage: () => ({scale_factor: 1})},
+        SystemColorScheme: {DEFAULT: 0, PREFER_DARK: 1, PREFER_LIGHT: 2},
+        Settings: {get: () => system},
         Widget: Actor,
         Bin: Actor,
         Icon: class extends Actor {
@@ -111,7 +120,7 @@ globalThis.global = {
 async function load() {
     const here = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
     const dir = Gio.File.new_for_path(GLib.dir_make_tmp('volumemouse-XXXXXX'));
-    const names = ['osd.js', 'input.js', 'text.js', 'wheel.js'];
+    const names = ['osd.js', 'input.js', 'osd_colors.js', 'text.js', 'wheel.js'];
     const made = [];
     try {
         for (const name of names) {
@@ -131,10 +140,11 @@ async function load() {
 
 const {Osd} = await load();
 
-function make(language, actions = {}) {
+function make(language, actions = {}, changed = {}) {
     const values = {
         'osd-style': 'horizontal', 'osd-place': 'taskbar', 'osd-size': 100, 'osd-ms': 1500,
-        'osd-color': 0x0078d4, language,
+        'osd-color': 0x0078d4, 'osd-back': '', 'osd-opacity': 92, 'theme': 'system', language,
+        ...changed,
     };
     const get = key => values[key];
     return new Osd({
@@ -204,6 +214,44 @@ test('the volume and a message take turns with the microphone', () => {
     osd.showMessage('Speakers');
     eq(label.text, 'Speakers');
     osd.destroy();
+});
+
+test('the theme, the background and its opacity', () => {
+    const style = changed => {
+        const osd = make('en', {}, changed);
+        osd.show({percent: 40, muted: false});
+        const styles = [shown.style.split(';').slice(0, 2).join(';'), label.style];
+        osd.destroy();
+        return styles;
+    };
+    const dark = ['background-color: rgba(32, 32, 32, 0.92);' +
+        'border: 1px solid rgba(59, 59, 59, 0.92)', 'color: #ffffff;'];
+    const light = ['background-color: rgba(247, 247, 247, 0.92);' +
+        'border: 1px solid rgba(217, 217, 217, 0.92)', 'color: #000000;'];
+    for (const [scheme, want] of [[0, light], [1, dark], [2, light]]) {
+        system.color_scheme = scheme;
+        eq(style({}), want, `${scheme}`);
+        eq([style({theme: 'light'}), style({theme: 'dark'})], [light, dark]);
+    }
+    system.color_scheme = 1;
+    eq(style({'osd-back': '0000FF', 'osd-opacity': 20}),
+        ['background-color: rgba(0, 0, 255, 0.2);border: 1px solid rgba(31, 31, 255, 0.2)',
+            'color: #ffffff;']);
+});
+
+test('the filled part of the bar', () => {
+    for (const [style, percent, want] of [
+        ['horizontal', 0, null], ['horizontal', 1, [46, 20, 4, 4]],
+        ['horizontal', 50, [46, 20, 62, 4]], ['horizontal', 100, [46, 20, 124, 4]],
+        ['vertical', 0, null], ['vertical', 1, [26, 190, 4, 4]],
+        ['vertical', 50, [26, 120, 4, 74]], ['vertical', 100, [26, 46, 4, 148]],
+    ]) {
+        const osd = make('en', {}, {'osd-style': style});
+        osd.show({percent, muted: false});
+        const {visible, x, y, width, height} = shown.children[2];
+        eq(visible ? [x, y, width, height] : null, want, `${style} ${percent}`);
+        osd.destroy();
+    }
 });
 
 if (failed)

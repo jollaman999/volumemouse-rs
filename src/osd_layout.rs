@@ -159,14 +159,18 @@ impl Layout {
         MARGIN * self.scale / 100
     }
 
-    /// The part of the bar filled at `percent`.
+    /// The part of the bar filled at `percent`: empty at 0, and else at least
+    /// a dot, as its ends are round.
     pub fn filled(&self, percent: u32) -> Option<Rect> {
         let track = self.track?;
-        let percent = percent.min(100) as i32;
+        let part = |length: i32, thickness: i32| match percent.min(100) as i32 {
+            0 => 0,
+            percent => (length * percent / 100).max(thickness),
+        };
         Some(if self.shape == Shape::Vertical {
-            Rect { top: track.bottom - track.height() * percent / 100, ..track }
+            Rect { top: track.bottom - part(track.height(), track.width()), ..track }
         } else {
-            Rect { right: track.left + track.width() * percent / 100, ..track }
+            Rect { right: track.left + part(track.width(), track.height()), ..track }
         })
     }
 
@@ -446,6 +450,8 @@ mod tests {
         assert_eq!(l.text, Rect::new(182, 0, 226, 44));
         assert_eq!((l.radius(), l.font(), l.margin()), (8, 15, 8));
         assert_eq!(l.filled(50), Some(Rect::new(46, 20, 108, 24)));
+        assert_eq!(l.filled(0).unwrap().width(), 0);
+        assert_eq!(l.filled(1), Some(Rect::new(46, 20, 50, 24)));
 
         let l = Layout::new(Shape::Horizontal, 150);
         assert_eq!((l.width, l.height), (360, 66));
@@ -464,6 +470,7 @@ mod tests {
         assert_eq!(track, Rect::new(26, 46, 30, 194));
         assert_eq!(speaker, Rect::new(18, 206, 38, 226));
         assert_eq!(l.filled(0).unwrap().height(), 0);
+        assert_eq!(l.filled(1), Some(Rect::new(26, 190, 30, 194)));
         assert_eq!(l.filled(25), Some(Rect::new(26, 157, 30, 194)));
         assert_eq!(l.filled(100), Some(track));
     }

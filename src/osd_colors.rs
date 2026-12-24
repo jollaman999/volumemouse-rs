@@ -102,6 +102,23 @@ mod tests {
         }
     }
 
+    /// gnome/tests/test.js has the same cases for the colors made there.
+    #[test]
+    fn colors_of_some_backgrounds() {
+        for (chosen, dark, colors) in [
+            (None, true, [0x202020, 0xffffff, 0xa0a0a0, 0x505050, 0x808080, 0x3b3b3b]),
+            (None, false, [0xf7f7f7, 0x000000, 0x696969, 0xc2c2c2, 0x8d8d8d, 0xd9d9d9]),
+            (Some(0x000000), false, [0x000000, 0xffffff, 0x929292, 0x373737, 0x6e6e6e, 0x1f1f1f]),
+            (Some(0xffffff), true, [0xffffff, 0x000000, 0x6d6d6d, 0xc8c8c8, 0x919191, 0xe0e0e0]),
+            (Some(0x0000ff), true, [0x0000ff, 0xffffff, 0xb5b5ff, 0x3737ff, 0x6e6eff, 0x1f1fff]),
+            (Some(0x787878), true, [0x787878, 0x000000, 0x090909, 0x5e5e5e, 0x444444, 0x6a6a6a]),
+        ] {
+            let c = Colors::new(dark, chosen);
+            let got = [c.back, c.text, c.text_muted, c.empty, c.muted, c.edge];
+            assert_eq!(got, colors, "{chosen:06x?}");
+        }
+    }
+
     #[test]
     fn contrasts() {
         assert!((contrast(0, 0xffffff) - 21.0).abs() < 1e-9);

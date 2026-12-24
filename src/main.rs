@@ -18,6 +18,8 @@ mod linux;
 mod mac;
 mod osd_colors;
 mod osd_layout;
+#[cfg(any(windows, test))]
+mod osd_pixels;
 #[cfg_attr(any(target_os = "linux", target_os = "macos"), allow(dead_code))]
 mod outputs;
 mod text;

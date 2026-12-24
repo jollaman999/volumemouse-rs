@@ -10,29 +10,23 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBezierPath, NSColor, NSEvent, NSFont, NSFontAttributeName,
-    NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode, NSMutableParagraphStyle,
-    NSPanel, NSParagraphStyleAttributeName, NSPopUpMenuWindowLevel, NSStringDrawing,
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBackingStoreType,
+    NSBezierPath, NSColor, NSEvent, NSFont, NSFontAttributeName, NSFontWeightSemibold,
+    NSForegroundColorAttributeName, NSLineBreakMode, NSMutableParagraphStyle, NSPanel,
+    NSParagraphStyleAttributeName, NSPopUpMenuWindowLevel, NSRectFill, NSStringDrawing,
     NSTextAlignment, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
     NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSDictionary, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
+    NSArray, NSDictionary, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString,
+    NSTimer,
 };
 
-use super::bar;
-use super::menu;
-use crate::config::{OsdStyle, Settings};
+use super::{bar, menu};
+use crate::config::{OsdStyle, Settings, Theme};
 use crate::icon;
+use crate::osd_colors::Colors;
 use crate::osd_layout::{Content, Hit, Layout, Rect, Shape, Spot};
-
-/// 0xRRGGBB.
-const BACKGROUND: u32 = 0x202020;
-const TRACK_EMPTY: u32 = 0x505050;
-const TRACK_MUTED: u32 = 0x808080;
-const TEXT_COLOR: u32 = 0xffffff;
-const TEXT_MUTED: u32 = 0xa0a0a0;
-const ALPHA: f64 = 235.0 / 255.0;
 
 /// What the window is drawn and placed by.
 #[derive(Clone, Copy)]
@@ -117,7 +111,6 @@ impl Osd {
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(false);
-        panel.setAlphaValue(ALPHA);
         Self { panel, view }
     }
 
@@ -266,7 +259,7 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
             if let Some(s) = shown() {
-                draw(&s);
+                draw(&s, self.is_dark(s.look.settings.theme));
             }
         }
 
@@ -297,6 +290,19 @@ define_class!(
 );
 
 impl View {
+    fn is_dark(&self, theme: Theme) -> bool {
+        match theme {
+            Theme::Light => false,
+            Theme::Dark => true,
+            Theme::System => {
+                let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+                let names = NSArray::from_slice(&[light, dark]);
+                let best = self.effectiveAppearance().bestMatchFromAppearancesWithNames(&names);
+                best.is_some_and(|name| *name == *dark)
+            }
+        }
+    }
+
     fn mouse_at(&self, event: &NSEvent) -> (i32, i32) {
         let at = self.convertPoint_fromView(event.locationInWindow(), None);
         (at.x.floor() as i32, at.y.floor() as i32)
@@ -329,26 +335,40 @@ fn drag((x, y): (i32, i32)) {
     }
 }
 
-fn draw(s: &Shown) {
+fn draw(s: &Shown, dark: bool) {
     let l = &s.layout;
-    color(BACKGROUND).setFill();
+    let c = Colors::new(dark, s.look.settings.osd_back);
     let all = ns_rect(Rect::new(0, 0, l.width, l.height));
+    // Nothing of the last drawing may show through this one.
+    NSColor::clearColor().set();
+    NSRectFill(all);
+    // Of the background alone: what is on it stays easy to read.
+    let opacity = f64::from(s.look.settings.osd_opacity) / 100.0;
     let radius = f64::from(l.radius());
-    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(all, radius, radius).fill();
+    color(c.back, opacity).setFill();
+    rounded(all, radius).fill();
+    // A line is drawn to both sides of its path.
+    let inside = NSRect::new(
+        NSPoint::new(0.5, 0.5),
+        NSSize::new(all.size.width - 1.0, all.size.height - 1.0),
+    );
+    color(c.edge, opacity).setStroke();
+    rounded(inside, radius - 0.5).stroke();
     match &s.content {
         Content::Level { percent, muted } => {
-            draw_level(s, *percent, *muted);
-            draw_text(l, &format!("{percent}%"), if *muted { TEXT_MUTED } else { TEXT_COLOR });
+            draw_level(s, &c, *percent, *muted);
+            draw_text(l, &format!("{percent}%"), if *muted { c.text_muted } else { c.text });
         }
-        Content::Message(text) => draw_text(l, text, TEXT_COLOR),
+        Content::Message(text) => draw_text(l, text, c.text),
     }
 }
 
 /// The speaker and the bar, where the shape has them.
-fn draw_level(s: &Shown, percent: u32, muted: bool) {
+fn draw_level(s: &Shown, c: &Colors, percent: u32, muted: bool) {
     if let Some(r) = s.layout.speaker {
         let speaker = if muted { icon::speaker_muted } else { icon::speaker };
-        if let Some(image) = menu::image(r.width() as u32, speaker) {
+        let [_, red, green, blue] = c.text.to_be_bytes();
+        if let Some(image) = menu::image(r.width() as u32, [red, green, blue], speaker) {
             // Upright although the view counts from the top.
             unsafe {
                 image.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
@@ -363,8 +383,10 @@ fn draw_level(s: &Shown, percent: u32, muted: bool) {
         }
     }
     if let (Some(track), Some(full)) = (s.layout.track, s.layout.filled(percent)) {
-        fill(track, TRACK_EMPTY);
-        fill(full, if muted { TRACK_MUTED } else { s.look.settings.osd_color });
+        fill(track, c.empty);
+        if full.width() > 0 && full.height() > 0 {
+            fill(full, if muted { c.muted } else { s.look.settings.osd_color });
+        }
     }
 }
 
@@ -382,7 +404,7 @@ fn draw_text(l: &Layout, text: &str, rgb: u32) {
     });
     let weight = unsafe { NSFontWeightSemibold };
     let font = NSFont::monospacedDigitSystemFontOfSize_weight(f64::from(l.font()), weight);
-    let color = color(rgb);
+    let color = color(rgb, 1.0);
     let names = unsafe {
         [NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName]
     };
@@ -398,14 +420,19 @@ fn draw_text(l: &Layout, text: &str, rgb: u32) {
     }
 }
 
+/// A bar with round ends.
 fn fill(r: Rect, rgb: u32) {
-    color(rgb).setFill();
-    NSBezierPath::fillRect(ns_rect(r));
+    color(rgb, 1.0).setFill();
+    rounded(ns_rect(r), f64::from(r.width().min(r.height())) / 2.0).fill();
 }
 
-fn color(rgb: u32) -> Retained<NSColor> {
+fn rounded(r: NSRect, radius: f64) -> Retained<NSBezierPath> {
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, radius, radius)
+}
+
+fn color(rgb: u32, alpha: f64) -> Retained<NSColor> {
     let [_, r, g, b] = rgb.to_be_bytes().map(|v| f64::from(v) / 255.0);
-    NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)
+    NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, alpha)
 }
 
 fn ns_rect(r: Rect) -> NSRect {

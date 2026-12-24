@@ -12,6 +12,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {wheelDelta} from './input.js';
+import {colors, hex, parseColor, parts} from './osd_colors.js';
 import {text} from './text.js';
 import {Accum, percentAt} from './wheel.js';
 
@@ -26,13 +27,6 @@ const RADIUS = 8;
 const FONT = 15;
 /** Room between the window and the top bar or the edge of the work area. */
 const MARGIN = 8;
-
-const BACKGROUND = '#202020';
-const TRACK_EMPTY = '#505050';
-const TRACK_MUTED = '#808080';
-const TEXT_COLOR = '#ffffff';
-const TEXT_MUTED = '#a0a0a0';
-const OPACITY = 235;
 
 /** Rows along a horizontal window, and columns along a vertical one. */
 const HEIGHT = 44;
@@ -78,8 +72,6 @@ const LAYOUTS = {
     },
 };
 
-const color = rgb => `#${rgb.toString(16).padStart(6, '0')}`;
-
 export class Osd {
     #settings;
     #actions;
@@ -87,6 +79,7 @@ export class Osd {
     #actor = null;
     #parts = null;
     #layout = null;
+    #colors = null;
     #kind = null;
     #scale = 1;
     #dragging = false;
@@ -110,12 +103,15 @@ export class Osd {
             microphoneMuted: new Gio.ThemedIcon({name: 'microphone-sensitivity-muted-symbolic'}),
         };
         // Built anew with the new look at the next change.
-        for (const key of ['osd-style', 'osd-place', 'osd-size', 'osd-color'])
+        for (const key of ['osd-style', 'osd-place', 'osd-size', 'osd-color', 'osd-back',
+            'osd-opacity', 'theme'])
             settings.connectObject(`changed::${key}`, () => this.hide(), this);
+        St.Settings.get().connectObject('notify::color-scheme', () => this.hide(), this);
     }
 
     destroy() {
         this.#settings.disconnectObject(this);
+        St.Settings.get().disconnectObject(this);
         this.hide();
     }
 
@@ -143,19 +139,22 @@ export class Osd {
         if (fill) {
             const part = Math.min(percent, 100) / 100;
             const [x, y, width, height] = this.#layout.track;
+            // Not shorter than its two round ends.
+            const long = length => part && Math.max(Math.round(length * part), Math.min(width, height));
+            fill.visible = part > 0;
             if (this.#kind === 'vertical') {
-                const full = Math.round(height * part);
+                const full = long(height);
                 fill.set_position(x, y + height - full);
                 fill.set_size(width, full);
             } else {
                 fill.set_position(x, y);
-                fill.set_size(Math.round(width * part), height);
+                fill.set_size(long(width), height);
             }
-            const full = color(this.#settings.get_uint('osd-color'));
-            fill.set_style(`background-color: ${muted ? TRACK_MUTED : full};`);
+            const full = muted ? this.#colors.muted : this.#settings.get_uint('osd-color');
+            fill.set_style(this.#bar(full));
         }
         label.text = `${percent}%`;
-        label.set_style(`color: ${muted ? TEXT_MUTED : TEXT_COLOR};`);
+        label.set_style(this.#ink(muted));
         this.#restart();
     }
 
@@ -173,8 +172,29 @@ export class Osd {
         icon.gicon = muted ? this.#icons.microphoneMuted : this.#icons.microphone;
         label.text = text(this.#settings).microphone;
         for (const part of [icon, label])
-            part.set_style(`color: ${muted ? TEXT_MUTED : TEXT_COLOR};`);
+            part.set_style(this.#ink(muted));
         this.#restart();
+    }
+
+    /** The style of the text, and of an icon that goes with it. */
+    #ink(muted) {
+        return `color: ${hex(muted ? this.#colors.textMuted : this.#colors.text)};`;
+    }
+
+    /** The style of the bar, or of the filled part of it, with round ends. */
+    #bar(rgb) {
+        const [, , width, height] = this.#layout.track;
+        const {scale_factor: themeScale} = St.ThemeContext.get_for_stage(global.stage);
+        return `background-color: ${hex(rgb)};` +
+            `border-radius: ${Math.min(width, height) / 2 / themeScale}px;`;
+    }
+
+    #lookUpColors() {
+        const theme = this.#settings.get_string('theme');
+        const dark = theme === 'system'
+            ? St.Settings.get().color_scheme === St.SystemColorScheme.PREFER_DARK
+            : theme === 'dark';
+        return colors(dark, parseColor(this.#settings.get_string('osd-back')));
     }
 
     get #showsVolume() {
@@ -209,15 +229,20 @@ export class Osd {
         this.#layout = Object.fromEntries(Object.entries(boxes).map(
             ([name, box]) => [name, box.map(v => Math.max(Math.round(v * this.#scale), v && 1))]));
 
+        this.#colors = this.#lookUpColors();
+        // Of the background alone: what is on it stays easy to read.
+        const opacity = this.#settings.get_uint('osd-opacity') / 100;
+        const see = rgb => `rgba(${parts(rgb).join(', ')}, ${opacity})`;
+
         const {size: [width, height], icon, track, label} = this.#layout;
         const actor = new St.Widget({
             reactive: true,
-            opacity: OPACITY,
             width,
             height,
             // St applies the theme's scale to lengths in a style.
-            style: `background-color: ${BACKGROUND}; border-radius: ${RADIUS * size}px;` +
-                `font-size: ${FONT * size}px; font-weight: 600; color: ${TEXT_COLOR};`,
+            style: `background-color: ${see(this.#colors.back)};` +
+                `border: 1px solid ${see(this.#colors.edge)}; border-radius: ${RADIUS * size}px;` +
+                `font-size: ${FONT * size}px; font-weight: 600; ${this.#ink(false)}`,
         });
         this.#actor = actor;
         this.#parts = {};
@@ -230,7 +255,7 @@ export class Osd {
         if (icon)
             add('icon', new St.Icon({icon_size: icon[2]}), icon);
         if (track) {
-            add('track', new St.Widget({style: `background-color: ${TRACK_EMPTY};`}), track);
+            add('track', new St.Widget({style: this.#bar(this.#colors.empty)}), track);
             add('fill', new St.Widget(), track);
         }
         const bin = new St.Bin();

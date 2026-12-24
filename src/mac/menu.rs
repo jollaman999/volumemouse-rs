@@ -66,7 +66,7 @@ pub fn choice(tag: isize) -> Option<Choice> {
 pub fn add_icon(mtm: MainThreadMarker, menu: &NSMenu) -> Retained<NSStatusItem> {
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSSquareStatusItemLength);
     if let Some(button) = item.button(mtm) {
-        let image = image(ICON_POINTS, icon::speaker);
+        let image = image(ICON_POINTS, [0xff; 3], icon::speaker);
         // Drawn black or white, as the menu bar needs.
         image.iter().for_each(|image| image.setTemplate(true));
         button.setImage(image.as_deref());
@@ -148,15 +148,21 @@ pub fn open_page(url: &str) {
     }
 }
 
-/// What `draw`, of [`crate::icon`], gives in white, `points` wide and high
+/// What `draw`, of [`crate::icon`], gives in `rgb`, `points` wide and high
 /// with two pixels a point.
-pub fn image(points: u32, draw: fn(u32, [u8; 3]) -> Vec<u8>) -> Option<Retained<NSImage>> {
+pub fn image(
+    points: u32,
+    rgb: [u8; 3],
+    draw: fn(u32, [u8; 3]) -> Vec<u8>,
+) -> Option<Retained<NSImage>> {
     let size = points.max(1) * 2;
-    let mut rgba = draw(size, [0xff; 3]);
+    let mut rgba = draw(size, rgb);
     for pixel in rgba.chunks_exact_mut(4) {
         // Colors are taken as multiplied by alpha already.
-        let alpha = pixel[3];
-        pixel[..3].fill(alpha);
+        let alpha = u16::from(pixel[3]);
+        for c in &mut pixel[..3] {
+            *c = (u16::from(*c) * alpha / 255) as u8;
+        }
     }
     let side = size as isize;
     let rep = unsafe {

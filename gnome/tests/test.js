@@ -3,6 +3,7 @@
 import GLib from 'gi://GLib';
 import System from 'system';
 
+import {colors, parseColor} from '../osd_colors.js';
 import {ALL, LANGUAGES, forLanguages} from '../text.js';
 import {Accum, capped, nextMute, nextPercent, percent, percentAt} from '../wheel.js';
 
@@ -23,6 +24,30 @@ function test(name, run) {
         print(`FAILED ${name}: ${e.message}\n${e.stack}`);
     }
 }
+
+// The cases of src/osd_colors.rs.
+
+test('colors of some backgrounds', () => {
+    for (const [chosen, dark, want] of [
+        [null, true, [0x202020, 0xffffff, 0xa0a0a0, 0x505050, 0x808080, 0x3b3b3b]],
+        [null, false, [0xf7f7f7, 0x000000, 0x696969, 0xc2c2c2, 0x8d8d8d, 0xd9d9d9]],
+        [0x000000, false, [0x000000, 0xffffff, 0x929292, 0x373737, 0x6e6e6e, 0x1f1f1f]],
+        [0xffffff, true, [0xffffff, 0x000000, 0x6d6d6d, 0xc8c8c8, 0x919191, 0xe0e0e0]],
+        [0x0000ff, true, [0x0000ff, 0xffffff, 0xb5b5ff, 0x3737ff, 0x6e6eff, 0x1f1fff]],
+        [0x787878, true, [0x787878, 0x000000, 0x090909, 0x5e5e5e, 0x444444, 0x6a6a6a]],
+    ]) {
+        const c = colors(dark, chosen);
+        eq([c.back, c.text, c.textMuted, c.empty, c.muted, c.edge], want, `${chosen}`);
+    }
+});
+
+test('a background is a color or none', () => {
+    for (const [text, want] of [
+        ['000000', 0], ['ffFFff', 0xffffff], ['#1E293B', 0x1e293b], ['', null],
+        ['12345', null], ['1234567', null], ['+12345', null], ['12345g', null],
+    ])
+        eq(parseColor(text), want, text);
+});
 
 // The cases of src/wheel.rs.
 
@@ -169,7 +194,7 @@ test('the words are those of src/text.rs', () => {
         const rust = Object.fromEntries([...block.matchAll(/^ {4}(\w+): (?:.* else \{ )?"(.*?)"(?: \})?,$/gm)].map(
             ([, name, word]) => [name.replace(/_(.)/g, (_, c) => c.toUpperCase()), word]));
         for (const [name, word] of Object.entries(words)) {
-            if (name === 'placeTopBar')
+            if (name === 'placeTopBar' || name === 'osdTheme')
                 eq(word !== '', true, `${lang}.${name}`);
             else if (name === 'updateTo')
                 eq(word.split('{}').length, 2, `${lang}.${name}`);
