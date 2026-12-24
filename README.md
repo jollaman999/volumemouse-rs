@@ -191,8 +191,8 @@ Windows:
   within about half a millisecond, still goes to Windows. That one notch
   changes the volume by 2 percent and takes a mute off.
 - While a window of an elevated program (such as Task Manager) is in front,
-  Windows delivers no mouse input to a program that is not elevated, so
-  nothing happens until another window is in front.
+  Windows delivers no mouse input and no hotkeys to a program that is not
+  elevated, so nothing happens until another window is in front.
 - Windows has no public way to switch the output device. volumemouse-rs uses
   the interface that Windows' own settings use, which an update of Windows may
   change.
