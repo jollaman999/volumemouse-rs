@@ -74,10 +74,14 @@ Click it for the menu, or click it with the middle button to mute:
 
 ### Settings window
 
-- **General**: any volume step from 1 to 20 percent, and a maximum volume that
-  volumemouse-rs does not go over
+- **General**: any volume step from 1 to 20 percent, a maximum volume that
+  volumemouse-rs does not go over, the language, and a light or a dark theme
+  for this window and the volume window. The theme follows the system at first
 - **Volume window**: a horizontal bar, a vertical bar, only the number, or
-  nothing; its position, size, color and how long it stays
+  nothing; its position, its size, how long it stays, and the color of the bar.
+  The background is the theme's or a color of your own, and its opacity goes
+  from 20 to 100 percent; the number, the speaker and the bar stay solid. A
+  preview shows each change
 - **Hotkeys**: volume up, volume down, mute, mute the microphone, and the next
   output device. None is set at first. Click a field and press a key with
   Ctrl, Alt or Win, such as Ctrl+Alt+Up. Shift can be added, but is not
@@ -108,7 +112,7 @@ you can open the download page. The files are not signed, so the check does not
 protect you if the release on GitHub itself is tampered with.
 
 This is the only thing volumemouse-rs uses the internet for, and it sends
-nothing but the request, which names its version. To turn it off, uncheck
+nothing but the request, which names its version. To turn it off, switch off
 **Check automatically** under Updates in the settings; it then connects only
 when you click **Check now** or an update.
 
