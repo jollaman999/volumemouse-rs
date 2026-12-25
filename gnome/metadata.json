@@ -3,7 +3,7 @@
     "name": "volumemouse",
     "description": "Control the volume with the mouse wheel over the top bar.",
     "url": "https://github.com/jollaman999/volumemouse-rs",
-    "version-name": "0.4.0",
+    "version-name": "0.4.1",
     "settings-schema": "org.gnome.shell.extensions.volumemouse",
     "shell-version": ["50", "51"]
 }
