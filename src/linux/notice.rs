@@ -19,6 +19,11 @@ const PATH: &str = "/org/freedesktop/Notifications";
 const NAME: &str = "volumemouse-rs";
 /// The button's name in what the server tells.
 const BUTTON: &str = "button";
+/// The name of a click on the message itself, all that some servers have,
+/// such as mako. Most show no button for it.
+const CLICK: &str = "default";
+/// The server that shows a button for the click too.
+const XFCE: &str = "Xfce Notify Daemon";
 const PATIENCE: Duration = Duration::from_secs(5);
 
 pub struct Notice {
@@ -47,7 +52,7 @@ impl Notice {
 
     /// Shows it and waits until it is there, for at most a while.
     pub fn show_now(self) {
-        let _ = connect().and_then(|bus| self.send(&bus, &[]));
+        let _ = connect().and_then(|bus| self.send(&bus, &[], ""));
     }
 
     /// Shows it and waits until the button is pressed, which gives its
@@ -59,7 +64,9 @@ impl Notice {
         let signals = MessageIterator::for_match_rule(rule, &bus, Some(64))?;
         let able: Vec<String> =
             call(&bus, "GetCapabilities", &()).and_then(|r| r.body().deserialize()).unwrap_or_default();
-        let sent = self.send(&bus, &able)?;
+        let (name, _, _, _): (String, String, String, String) =
+            call(&bus, "GetServerInformation", &()).and_then(|r| r.body().deserialize()).unwrap_or_default();
+        let sent = self.send(&bus, &able, &name)?;
         let id: u32 = sent.body().deserialize()?;
         let Some(button) = self.button.filter(|_| has(&able, "actions")) else {
             return Ok(None);
@@ -76,7 +83,7 @@ impl Notice {
             match header.member().map(|m| m.as_str()) {
                 Some("ActionInvoked") => {
                     let (of, action): (u32, String) = body.deserialize()?;
-                    if of == id && action == BUTTON {
+                    if of == id && [BUTTON, CLICK].contains(&action.as_str()) {
                         return Ok(Some(button.choice));
                     }
                 }
@@ -92,14 +99,19 @@ impl Notice {
         Ok(None)
     }
 
-    fn send(&self, bus: &Connection, able: &[String]) -> zbus::Result<Message> {
-        let actions = match &self.button {
-            Some(button) if has(able, "actions") => vec![BUTTON, &button.label],
-            _ => Vec::new(),
-        };
+    fn send(&self, bus: &Connection, able: &[String], server: &str) -> zbus::Result<Message> {
         let hints = HashMap::from([("desktop-entry", Value::from(NAME))]);
-        let body = self.text(able);
+        let (body, actions) = (self.text(able), self.actions(able, server));
         call(bus, "Notify", &(NAME, 0u32, NAME, self.title.as_str(), body, actions, hints, -1i32))
+    }
+
+    /// What can be pressed, each with its label.
+    fn actions(&self, able: &[String], server: &str) -> Vec<&str> {
+        match &self.button {
+            Some(button) if has(able, "actions") && server == XFCE => vec![CLICK, &button.label],
+            Some(button) if has(able, "actions") => vec![CLICK, &button.label, BUTTON, &button.label],
+            _ => Vec::new(),
+        }
     }
 
     /// The body for a server that is `able` to do these things.
@@ -136,7 +148,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_body_for_each_server() {
+    fn a_body_and_actions_for_each_server() {
         let button = Button {
             label: "Open".into(),
             choice: Choice::OpenDownloads,
@@ -148,7 +160,11 @@ mod tests {
         assert_eq!(notice.text(&able(&["actions", "body-markup"])), "a &lt; b");
         assert_eq!(notice.text(&[]), "a < b\nhttps://example.com/?a&b");
         assert_eq!(notice.text(&able(&["body-markup"])), "a &lt; b\nhttps://example.com/?a&amp;b");
+        assert_eq!(notice.actions(&able(&["actions"]), "mako"), ["default", "Open", "button", "Open"]);
+        assert_eq!(notice.actions(&able(&["actions"]), XFCE), ["default", "Open"]);
+        assert!(notice.actions(&able(&["body"]), XFCE).is_empty());
         notice.button = None;
+        assert!(notice.actions(&able(&["actions"]), "").is_empty());
         assert_eq!(notice.text(&[]), "a < b");
     }
 }
