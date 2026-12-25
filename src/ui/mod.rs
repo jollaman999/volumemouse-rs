@@ -167,8 +167,18 @@ fn window_icon() -> egui::IconData {
     }
 }
 
-/// Shows the window until it is closed.
-pub fn run(host: &dyn Host) -> Result<(), String> {
+/// The argument of a settings window that opens in place of the one of the
+/// version before.
+pub const UPDATED: &str = "--updated";
+
+/// Whether this process is to show such a window.
+pub fn is_updated() -> bool {
+    std::env::args().any(|arg| arg == UPDATED)
+}
+
+/// Shows the window until it is closed. Returns whether that was for the new
+/// version's to open, with [`UPDATED`], which is up to the caller.
+pub fn run(host: &dyn Host) -> Result<bool, String> {
     let _ = crate::update::locate();
     let drawn = Drawn::new(host, language(host, &host.load()), false);
     let height = drawn.height();
@@ -196,7 +206,11 @@ pub fn run(host: &dyn Host) -> Result<(), String> {
                 cc.egui_ctx.set_theme(preference(host.load().theme));
                 #[cfg(target_os = "linux")]
                 crate::linux::follow_theme(&cc.egui_ctx);
-                Ok(Box::new(Window::new(host, drawn, height, updates)))
+                let mut window = Window::new(host, drawn, height, updates);
+                if is_updated() {
+                    window.form.tab = form::Tab::Updates;
+                }
+                Ok(Box::new(window))
             }),
         )
         .map_err(|e| e.to_string());
@@ -204,8 +218,9 @@ pub fn run(host: &dyn Host) -> Result<(), String> {
             break;
         }
     }
-    updates.borrow_mut().finish(host);
-    result
+    let mut updates = updates.borrow_mut();
+    updates.finish(host);
+    result.map(|()| updates.reopens)
 }
 
 /// What a language is drawn with.
@@ -628,6 +643,10 @@ impl<'a> Window<'a> {
         if self.form.update != updates.state {
             self.form.update = updates.state.clone();
             ctx.request_repaint();
+        }
+        if !updates.reopens && updates.is_old() {
+            updates.reopens = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -1507,10 +1526,12 @@ mod tests {
         let ctx = egui::Context::default();
         w.follow_updates(&ctx);
         assert_eq!(w.form.update, State::Unknown);
+        assert!(!host.updates.borrow().reopens);
         host.updates.borrow().tell(State::Installed);
         w.follow_updates(&ctx);
         w.follow_updates(&ctx);
         assert_eq!((w.form.update.clone(), host.restarts.get()), (State::Installed, 1));
+        assert!(host.updates.borrow().reopens);
         w.form.asked = Some(Ask::OpenPage);
         w.follow_updates(&ctx);
         assert_eq!(*host.pages.borrow(), [crate::update::RELEASES_PAGE]);
@@ -1533,6 +1554,7 @@ mod tests {
             done.into_iter().for_each(|done| updates.tell(done));
             updates.finish(&host);
             assert_eq!(host.restarts.get(), restarts, "{:?}", updates.state);
+            assert!(!updates.reopens);
         }
     }
 

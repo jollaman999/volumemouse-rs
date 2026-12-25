@@ -161,6 +161,30 @@ pub fn locate() -> Result<&'static Path, Error> {
     }
 }
 
+/// The program's file as it was at some moment.
+pub struct Mark(Option<(SystemTime, u64)>);
+
+impl Mark {
+    pub fn now() -> Self {
+        Self::of(locate().ok())
+    }
+
+    fn of(file: Option<&Path>) -> Self {
+        let found = file.and_then(|file| fs::metadata(file).ok());
+        Self(found.and_then(|found| Some((found.modified().ok()?, found.len()))))
+    }
+
+    /// Whether another file took its place. One that is gone may be about to
+    /// come back.
+    pub fn is_old(&self) -> bool {
+        self.differs(&Self::now())
+    }
+
+    fn differs(&self, now: &Self) -> bool {
+        self.0.is_some() && now.0.is_some() && self.0 != now.0
+    }
+}
+
 /// What an update replaces: the program, or on macOS its app.
 fn place() -> Result<PathBuf, Error> {
     let program = locate()?;
@@ -990,6 +1014,24 @@ mod tests {
         swap(&new, &program, &old).unwrap();
         assert_eq!(fs::read_to_string(&program).unwrap(), "new");
         assert_eq!(fs::read_to_string(&old).unwrap(), "old");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_window_knows_that_its_program_was_replaced() {
+        let (folder, program) = installed("mark");
+        let mark = || Mark::of(Some(&program));
+        let before = mark();
+        assert!(!before.differs(&mark()));
+        let old = folder.join("volumemouse-rs.old.exe");
+        fs::rename(&program, &old).unwrap();
+        // Between the two steps on Windows, and after a failed one.
+        assert!(!before.differs(&mark()) && !mark().differs(&before));
+        fs::rename(&old, &program).unwrap();
+        assert!(!before.differs(&mark()));
+        fs::write(folder.join("new"), "another").unwrap();
+        fs::rename(folder.join("new"), &program).unwrap();
+        assert!(before.differs(&mark()));
         fs::remove_dir_all(folder).unwrap();
     }
 

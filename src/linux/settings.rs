@@ -344,10 +344,17 @@ pub fn window() {
         }
         return;
     };
-    if let Err(e) = ui::run(&host) {
-        eprintln!("volumemouse-rs: {e}");
-        std::process::exit(1);
-    }
+    let failed = match ui::run(&host) {
+        Ok(false) => return,
+        // The same process, as in [`restart`]: that also lets go of the lock.
+        Ok(true) => match exe() {
+            Some(exe) => Command::new(exe).args(["--settings", ui::UPDATED]).exec().to_string(),
+            None => return,
+        },
+        Err(e) => e,
+    };
+    eprintln!("volumemouse-rs: {failed}");
+    std::process::exit(1);
 }
 
 /// Asks the window manager to bring the window of that title to the front.

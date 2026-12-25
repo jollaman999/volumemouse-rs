@@ -72,11 +72,7 @@ pub fn hear(mtm: MainThreadMarker) {
             Said::Event(Event::Found { release, .. }) => {
                 UPDATE.with_borrow_mut(|update| update.found(release));
             }
-            Said::Event(Event::Installed(_)) => {
-                // It is of the old version.
-                settings::close_window();
-                start_anew();
-            }
+            Said::Event(Event::Installed(_)) => start_anew(),
             Said::Event(Event::Failed(_)) if REPLACED.take() => {
                 UPDATE.with_borrow_mut(Update::failed);
                 start_anew();

@@ -7,7 +7,7 @@ use eframe::egui;
 
 use super::Host;
 use crate::text::Text;
-use crate::update::{self, Error, Release};
+use crate::update::{self, Error, Mark, Release};
 
 /// What the window knows of a new version.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,11 +64,14 @@ impl State {
 pub struct Updates {
     pub state: State,
     done: (Sender<State>, Receiver<State>),
+    program: Mark,
+    /// The window closes for the new version's to open.
+    pub reopens: bool,
 }
 
 impl Default for Updates {
     fn default() -> Self {
-        Self { state: State::Unknown, done: channel() }
+        Self { state: State::Unknown, done: channel(), program: Mark::now(), reopens: false }
     }
 }
 
@@ -126,6 +129,12 @@ impl Updates {
         while let Ok(state) = self.done.1.try_recv() {
             self.done_with(state, host);
         }
+    }
+
+    /// Whether the window is now one of an old version, whoever put the new
+    /// one in place. What the window itself does is waited for.
+    pub fn is_old(&self) -> bool {
+        self.state == State::Installed || (self.state != State::Installing && self.program.is_old())
     }
 
     fn done_with(&mut self, state: State, host: &dyn Host) {

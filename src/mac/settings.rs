@@ -212,13 +212,17 @@ fn running() -> Option<Retained<NSRunningApplication>> {
 /// Starts the settings window in a process of its own, or brings the one
 /// already open to the front.
 pub fn start_window() {
-    if raise() {
-        return;
+    if !raise() {
+        open_window(&[]);
     }
+}
+
+fn open_window(more: &[&str]) {
     let bundle = NSBundle::mainBundle().bundlePath().to_string();
     // Through `open`: macOS lets a program started so come to the front.
     let open = Command::new("/usr/bin/open")
         .args(["-n", &bundle, "--args", "--settings"])
+        .args(more)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
@@ -247,14 +251,17 @@ pub fn window() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    if raise() {
+    // The window this one takes the place of may still be about to end.
+    if !ui::is_updated() && raise() {
         return;
     }
     // The bundle asks for no icon in the Dock; the window needs one to be
     // found again.
     NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    if let Err(e) = ui::run(&Mac::default()) {
-        super::app::show_error(mtm, &e);
+    match ui::run(&Mac::default()) {
+        Ok(true) => open_window(&[ui::UPDATED]),
+        Ok(false) => {}
+        Err(e) => super::app::show_error(mtm, &e),
     }
 }
 

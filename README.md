@@ -113,9 +113,10 @@ click it. macOS shows no notification, only the offers.
 
 An update downloads the file for your system from the release over HTTPS,
 checks its SHA-256 against the release's `SHA256SUMS`, puts it in place of the
-program and starts it again. If anything fails, the program stays as it was and
-you can open the download page. The files are not signed, so the check does not
-protect you if the release on GitHub itself is tampered with.
+program and starts it again, with the settings window if that is open. If
+anything fails, the program stays as it was and you can open the download page.
+The files are not signed, so the check does not protect you if the release on
+GitHub itself is tampered with.
 
 This is the only thing volumemouse-rs uses the internet for, and it sends
 nothing but the request, which names its version. To turn it off, switch off

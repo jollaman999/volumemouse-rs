@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{Rect, pos2};
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, LPARAM, POINT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, LPARAM, POINT, WPARAM,
 };
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Gdi::{
@@ -196,13 +196,22 @@ pub fn start_window() {
 /// Shows the settings window until it is closed, or brings the one already
 /// open to the front.
 pub fn window() -> Result<(), String> {
-    let first = unsafe {
-        // Held until the process ends.
+    let (mutex, first) = unsafe {
+        // Held until the process ends or the new version's window opens.
         let mutex = CreateMutexW(None, false, w!("Local\\volumemouse-rs-settings"));
-        mutex.is_err() || GetLastError() != ERROR_ALREADY_EXISTS
+        let first = mutex.is_err() || GetLastError() != ERROR_ALREADY_EXISTS;
+        (mutex, first)
     };
     if first {
-        return ui::run(&Windows);
+        if ui::run(&Windows)? {
+            if let Ok(mutex) = mutex {
+                let _ = unsafe { CloseHandle(mutex) };
+            }
+            let exe = update::locate().map_err(|e| e.to_string())?;
+            let started = std::process::Command::new(exe).args(["--settings", ui::UPDATED]).spawn();
+            started.map_err(|e| e.to_string())?;
+        }
+        return Ok(());
     }
     unsafe {
         if let Ok(hwnd) = FindWindowW(PCWSTR::null(), &HSTRING::from(ui::title(&Windows))) {
