@@ -11,8 +11,14 @@
 # Output: dist/volumemouse-rs-linux-x86_64.tar.gz, and the program alone,
 # which updates download, dist/volumemouse-rs-linux-x86_64
 #
-# `make sums` lists the SHA-256 of a release's files, all of them in dist, in
-# dist/SHA256SUMS. Updates need it, and the files' names as they are.
+# `make sign-windows` signs dist/volumemouse-rs.exe, in a container made from
+# Dockerfile.sign, with a self-signed certificate that is kept with its key
+# outside the sources. Windows shows the signature but does not trust it.
+# Without the key the program stays as it is, with a warning.
+#
+# `make sums` signs the Windows program and lists the SHA-256 of a release's
+# files, all of them in dist, in dist/SHA256SUMS. Updates need it, and the
+# files' names as they are.
 #
 # CARGO_FLAGS="--features dev" makes a build that takes the latest release
 # from a file, to try updates. `make sums` refuses it.
@@ -45,7 +51,16 @@ RELEASE_FILES := volumemouse-rs.exe $(LINUX_NAME) $(LINUX_NAME).tar.gz volumemou
 MAC_TARGETS := aarch64-apple-darwin x86_64-apple-darwin
 APP := $(DIST)/volumemouse-rs.app/Contents
 
-.PHONY: windows mac linux linux-image test sums lock clean
+SIGN_IMAGE ?= volumemouse-sign:$(shell sha256sum Dockerfile.sign | cut -c1-12)
+SIGN_CERT ?= $(HOME)/volumemouse-rs/volumemouse-codesign.crt
+SIGN_KEY ?= $(HOME)/volumemouse-rs/volumemouse-codesign.key
+TIMESTAMP_URL ?= http://timestamp.digicert.com
+
+IN_SIGN_DOCKER = docker run --rm -u $$(id -u):$$(id -g) \
+	-v "$(SIGN_CERT)":/sign/cert.pem:ro -v "$(SIGN_KEY)":/sign/key.pem:ro \
+	-v "$(CURDIR)/$(DIST)":/dist -w /dist $(SIGN_IMAGE)
+
+.PHONY: windows sign-windows mac linux linux-image test sums lock clean
 
 windows:
 	mkdir -p $(OUT) $(DIST)
@@ -77,8 +92,23 @@ test: linux-image
 	mkdir -p $(LINUX_OUT)
 	$(IN_LINUX_DOCKER) cargo test $(CARGO_FLAGS)
 
+# The timestamp keeps the signature valid after the certificate expires.
+sign-windows:
+	@if [ ! -f "$(SIGN_KEY)" ] || [ ! -f "$(SIGN_CERT)" ]; then \
+		echo "warning: no $(SIGN_KEY) or $(SIGN_CERT): the Windows program is not signed" >&2; \
+		exit 0; \
+	fi; \
+	set -e; \
+	docker image inspect $(SIGN_IMAGE) >/dev/null 2>&1 || docker build -t $(SIGN_IMAGE) - < Dockerfile.sign; \
+	$(IN_SIGN_DOCKER) osslsigncode sign -certs /sign/cert.pem -key /sign/key.pem -h sha256 \
+		-n volumemouse-rs -i https://github.com/jollaman999/volumemouse-rs \
+		-ts $(TIMESTAMP_URL) -in volumemouse-rs.exe -out signed.exe; \
+	$(IN_SIGN_DOCKER) osslsigncode verify -CAfile /sign/cert.pem \
+		-TSA-CAfile /etc/ssl/certs/ca-certificates.crt -in signed.exe; \
+	mv $(DIST)/signed.exe $(DIST)/volumemouse-rs.exe
+
 sums: SHELL := /bin/bash
-sums:
+sums: sign-windows
 	rm -f $(DIST)/SHA256SUMS
 	cd $(DIST) && ls $(RELEASE_FILES) >/dev/null
 	cd $(DIST) && for file in $(RELEASE_FILES); do \

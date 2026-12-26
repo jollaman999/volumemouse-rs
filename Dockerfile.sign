@@ -1,0 +1,4 @@
+# What `make sign-windows` signs the Windows program with. The certificate and
+# its key are mounted when it runs and are never part of the image.
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends osslsigncode ca-certificates

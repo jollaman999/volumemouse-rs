@@ -115,8 +115,8 @@ An update downloads the file for your system from the release over HTTPS,
 checks its SHA-256 against the release's `SHA256SUMS`, puts it in place of the
 program and starts it again, with the settings window if that is open. If
 anything fails, the program stays as it was and you can open the download page.
-The files are not signed, so the check does not protect you if the release on
-GitHub itself is tampered with.
+An update does not check who signed the file, so it does not protect you if the
+release on GitHub itself is tampered with.
 
 This is the only thing volumemouse-rs uses the internet for, and it sends
 nothing but the request, which names its version. To turn it off, switch off
@@ -237,6 +237,7 @@ and the mingw-w64 toolchain:
 ```sh
 make image     # once: the container image
 make windows   # dist/volumemouse-rs.exe
+make sign-windows   # signs it with a self-signed certificate, if there is one; make sums does this too
 make linux     # dist/volumemouse-rs-linux-x86_64.tar.gz, and the program alone for updates
 make test      # unit tests
 make -C gnome all   # the GNOME extension's tests and archive; needs gjs, glib-compile-schemas and zip

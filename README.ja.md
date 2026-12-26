@@ -97,7 +97,7 @@ macOS では通知を出さず、メニューと設定ウィンドウにだけ�
 
 アップデートをクリックすると、お使いのシステム用のファイルをリリースから HTTPS でダウンロードし、SHA-256 が
 リリースの `SHA256SUMS` と一致するか確かめてから、プログラムを置き換えて再起動します。設定ウィンドウを開いていた場合は、それも新しいバージョンで開き直します。どこかで失敗した場合、
-プログラムは元のままで、ダウンロード ページを開けます。ファイルには署名していないため、GitHub のリリース自体が
+プログラムは元のままで、ダウンロード ページを開けます。ファイルの署名者は確認しないため、GitHub のリリース自体が
 改ざんされた場合は防げません。
 
 volumemouse-rs がインターネットに接続するのはこのときだけで、バージョンを含むリクエスト以外は何も送りません。
@@ -205,6 +205,7 @@ Windows 版は、Linux 上で Rust と mingw-w64 ツールチェーンの入っ�
 ```sh
 make image     # 最初に一度だけ。コンテナイメージ
 make windows   # dist/volumemouse-rs.exe
+make sign-windows   # 自己署名証明書があれば署名する。make sums でも行う
 make linux     # dist/volumemouse-rs-linux-x86_64.tar.gz と、アップデート用の実行ファイル
 make test      # ユニットテスト
 make -C gnome all   # GNOME 拡張機能のテストとアーカイブ。gjs、glib-compile-schemas、zip が必要

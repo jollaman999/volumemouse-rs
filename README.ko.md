@@ -95,7 +95,7 @@ volumemouse-rs 는 켜지고 조금 뒤에, 그다음부터는 6시간마다 Git
 
 업데이트를 누르면 릴리즈에서 이 시스템용 파일을 HTTPS 로 내려받고, SHA-256 이 릴리즈의 `SHA256SUMS` 와 같은지
 확인한 뒤 프로그램을 바꾸고 다시 켭니다. 열려 있던 설정 창도 새 버전으로 다시 열립니다. 하나라도 실패하면
-프로그램은 그대로 두고, 다운로드 페이지를 열 수 있게 합니다. 파일에 서명은 하지 않으므로, GitHub 의 릴리즈 자체가 바꿔치기된 경우는 막지 못합니다.
+프로그램은 그대로 두고, 다운로드 페이지를 열 수 있게 합니다. 누가 서명한 파일인지는 확인하지 않으므로, GitHub 의 릴리즈 자체가 바꿔치기된 경우는 막지 못합니다.
 
 volumemouse-rs 가 인터넷에 접속하는 것은 이때뿐이고, 버전이 적힌 요청 말고는 아무것도 보내지 않습니다. 끄려면
 설정의 업데이트에서 **자동으로 확인** 을 끄세요. 그러면 **지금 확인** 이나 업데이트를 누를 때만 접속합니다.
@@ -199,6 +199,7 @@ Windows 프로그램은 Linux 에서 Rust 와 mingw-w64 툴체인이 든 컨테�
 ```sh
 make image     # 처음 한 번. 컨테이너 이미지
 make windows   # dist/volumemouse-rs.exe
+make sign-windows   # 자체 서명 인증서가 있으면 그것으로 서명. make sums 도 같이 함
 make linux     # dist/volumemouse-rs-linux-x86_64.tar.gz 와 업데이트용 실행 파일
 make test      # 단위 테스트
 make -C gnome all   # GNOME 확장의 시험과 압축 파일. gjs, glib-compile-schemas, zip 필요
