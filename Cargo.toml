@@ -29,7 +29,7 @@ ksni = { version = "0.4", default-features = false, features = ["blocking", "zru
 libpulse-binding = "2"
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"] }
 x11rb = { version = "0.14", features = ["randr", "shape", "xkb"] }
-zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "6.9", default-features = false, features = ["default-rt", "proxy"] }
 
 [target.'cfg(windows)'.dependencies]
 # wgpu draws the settings window where OpenGL 2.0 is missing (Remote Desktop,

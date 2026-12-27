@@ -7,6 +7,7 @@
 
 mod app;
 mod audio;
+mod bus;
 mod draw;
 mod fonts;
 mod hotkeys;

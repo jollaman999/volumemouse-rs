@@ -7,14 +7,15 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use zbus::blocking::connection::Builder;
-use zbus::blocking::fdo::DBusProxy;
-use zbus::blocking::{Connection, MessageIterator};
-use zbus::message::{Message, Type};
-use zbus::MatchRule;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zbus::connection::Builder;
+use zbus::fdo::DBusProxy;
+use zbus::message::Type;
+use zbus::{
+    Connection, MatchRule, Message, MessageStream, ObjectPath, OwnedObjectPath, OwnedVariant, Variant,
+};
 
 use super::Event;
+use super::bus::{self, block_on};
 use crate::config::Settings;
 use crate::hotkey::Hotkey;
 use crate::lang::Lang;
@@ -81,36 +82,24 @@ impl Hotkeys {
     /// None where the desktop has no portal for hotkeys. May wait for the
     /// portal to start.
     pub fn new(events: Sender<Event>) -> Option<Self> {
-        let connection = Builder::session().ok()?.method_timeout(PATIENCE).build().ok()?;
+        let connection = bus::open(Builder::session().method_timeout(PATIENCE)).ok()?;
         let named = register(&connection);
-        let version = connection
-            .call_method(
-                Some(PORTAL),
-                PATH,
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &(SHORTCUTS, "version"),
-            )
-            .ok()?;
-        // One iterator for both rules, so that all comes in order.
-        let signals = MessageIterator::from(&connection);
-        let bus = DBusProxy::new(&connection).ok()?;
+        let version = call(
+            &connection,
+            PATH,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            &(SHORTCUTS, "version"),
+        )
+        .ok()?;
+        // One stream for all rules, so that all comes in order.
+        let signals = bus::Each(MessageStream::from(&connection));
+        let bus = block_on(DBusProxy::new(&connection)).ok()?;
         let signal = || MatchRule::builder().msg_type(Type::Signal);
-        bus.add_match_rule(signal().sender(PORTAL).ok()?.build()).ok()?;
-        let owner = signal()
-            .sender(BUS)
-            .and_then(|rule| rule.interface(BUS))
-            .and_then(|rule| rule.member(OWNER_CHANGED))
-            .and_then(|rule| rule.add_arg(PORTAL))
-            .ok()?;
-        bus.add_match_rule(owner.build()).ok()?;
-        let backend = signal()
-            .sender(BUS)
-            .and_then(|rule| rule.interface(BUS))
-            .and_then(|rule| rule.member(OWNER_CHANGED))
-            .and_then(|rule| rule.arg0ns(BACKENDS))
-            .ok()?;
-        bus.add_match_rule(backend.build()).ok()?;
+        block_on(bus.add_match_rule(signal().sender(PORTAL).build().ok()?)).ok()?;
+        let owner = || signal().sender(BUS).interface(BUS).member(OWNER_CHANGED);
+        block_on(bus.add_match_rule(owner().add_arg(PORTAL).build().ok()?)).ok()?;
+        block_on(bus.add_match_rule(owner().arg0ns(BACKENDS).build().ok()?)).ok()?;
         let (tell, told) = mpsc::channel();
         let bound = Arc::new(Mutex::new(Bound::default()));
         let worker = Worker {
@@ -287,16 +276,10 @@ impl Worker {
         let token = self.token();
         let session = session_name(self.named, self.made);
         let options = HashMap::from([
-            ("handle_token", Value::from(token.as_str())),
-            ("session_handle_token", Value::from(session.as_str())),
+            ("handle_token", Variant::from(token.as_str())),
+            ("session_handle_token", Variant::from(session.as_str())),
         ]);
-        let reply = self.connection.call_method(
-            Some(PORTAL),
-            PATH,
-            Some(SHORTCUTS),
-            "CreateSession",
-            &(options,),
-        );
+        let reply = call(&self.connection, PATH, SHORTCUTS, "CreateSession", &(options,));
         if let Ok(reply) = &reply {
             self.owner = sender(reply);
         }
@@ -321,21 +304,15 @@ impl Worker {
 
     fn close(&self, path: &OwnedObjectPath, interface: &str) {
         // One already answered or closed is gone.
-        let _ = self.connection.call_method(Some(PORTAL), &**path, Some(interface), "Close", &());
+        let _ = call(&self.connection, path.as_str(), interface, "Close", &());
     }
 
     /// Looks first at what the desktop has: Plasma opens its settings each
     /// time it is asked to bind, which would be at every sign-in.
     fn list(&mut self, session: OwnedObjectPath) {
         let token = self.token();
-        let options = HashMap::from([("handle_token", Value::from(token.as_str()))]);
-        let reply = self.connection.call_method(
-            Some(PORTAL),
-            PATH,
-            Some(SHORTCUTS),
-            "ListShortcuts",
-            &(&*session, options),
-        );
+        let options = HashMap::from([("handle_token", Variant::from(token.as_str()))]);
+        let reply = call(&self.connection, PATH, SHORTCUTS, "ListShortcuts", &(&*session, options));
         match self.asked(reply) {
             Some(request) => self.step = Step::Listing { session, request },
             None => self.bind(session),
@@ -344,26 +321,21 @@ impl Worker {
 
     fn bind(&mut self, session: OwnedObjectPath) {
         let token = self.token();
-        let asked: Vec<(String, HashMap<&str, Value>)> = Slot::ALL
+        let asked: Vec<(String, HashMap<&str, Variant>)> = Slot::ALL
             .into_iter()
             .zip(self.wanted)
             .filter_map(|(slot, wanted)| {
                 let hotkey = wanted?;
                 let about = HashMap::from([
-                    ("description", Value::from(slot.name(text::of(self.lang)))),
-                    ("preferred_trigger", Value::from(trigger(hotkey))),
+                    ("description", Variant::from(slot.name(text::of(self.lang)))),
+                    ("preferred_trigger", Variant::from(trigger(hotkey))),
                 ]);
                 Some((id(slot, hotkey), about))
             })
             .collect();
-        let options = HashMap::from([("handle_token", Value::from(token.as_str()))]);
-        let reply = self.connection.call_method(
-            Some(PORTAL),
-            PATH,
-            Some(SHORTCUTS),
-            "BindShortcuts",
-            &(&*session, asked, "", options),
-        );
+        let options = HashMap::from([("handle_token", Variant::from(token.as_str()))]);
+        let body = (&*session, asked, "", options);
+        let reply = call(&self.connection, PATH, SHORTCUTS, "BindShortcuts", &body);
         match self.asked(reply) {
             Some(request) => self.step = Step::Binding { session, request },
             None => {
@@ -384,11 +356,11 @@ impl Worker {
         let body = signal.body();
         match name.as_str() {
             "Response" => {
-                let (code, results): (u32, HashMap<String, OwnedValue>) = body.deserialize()?;
+                let (code, results): (u32, HashMap<String, OwnedVariant>) = body.deserialize()?;
                 self.answered(path, code, results);
             }
             "Activated" => {
-                let (session, id, _, _): (OwnedObjectPath, String, u64, HashMap<String, OwnedValue>) =
+                let (session, id, _, _): (OwnedObjectPath, String, u64, HashMap<String, OwnedVariant>) =
                     body.deserialize()?;
                 if self.is_ours(&session)
                     && let Some(slot) = slot(&self.wanted, &id)
@@ -397,7 +369,7 @@ impl Worker {
                 }
             }
             "Deactivated" => {
-                let (session, id, _, _): (OwnedObjectPath, String, u64, HashMap<String, OwnedValue>) =
+                let (session, id, _, _): (OwnedObjectPath, String, u64, HashMap<String, OwnedVariant>) =
                     body.deserialize()?;
                 if self.is_ours(&session) {
                     let up = slot(&self.wanted, &id);
@@ -405,10 +377,10 @@ impl Worker {
                 }
             }
             "ShortcutsChanged" => {
-                type Told = Vec<(String, HashMap<String, OwnedValue>)>;
+                type Told = Vec<(String, HashMap<String, OwnedVariant>)>;
                 let (session, shortcuts): (OwnedObjectPath, Told) = body.deserialize()?;
                 if self.is_ours(&session) {
-                    let keys = |about: HashMap<String, OwnedValue>| {
+                    let keys = |about: HashMap<String, OwnedVariant>| {
                         <&str>::try_from(&**about.get(KEYS)?).ok().map(str::to_string)
                     };
                     let given = shortcuts.into_iter().filter_map(|(id, about)| Some((id, keys(about)?)));
@@ -460,13 +432,13 @@ impl Worker {
         matches!(&self.step, Step::Bound { session } if session.as_str() == path.as_str())
     }
 
-    fn answered(&mut self, path: &ObjectPath, code: u32, results: HashMap<String, OwnedValue>) {
+    fn answered(&mut self, path: &ObjectPath, code: u32, results: HashMap<String, OwnedVariant>) {
         match std::mem::replace(&mut self.step, Step::Idle) {
             Step::Opening(request) if request.as_str() == path.as_str() => {
                 // A string, by an old mistake of the portal's.
                 let session = results.get("session_handle").and_then(|v| match &**v {
-                    Value::Str(s) => ObjectPath::try_from(s.as_str()).ok().map(OwnedObjectPath::from),
-                    Value::ObjectPath(p) => Some(p.to_owned().into()),
+                    Variant::Str(s) => ObjectPath::try_from(s.as_str()).ok().map(OwnedObjectPath::from),
+                    Variant::ObjectPath(p) => Some(p.to_owned().into()),
                     _ => None,
                 });
                 match session.filter(|_| code == 0) {
@@ -548,15 +520,18 @@ impl Worker {
 /// .desktop file installed, or with an older portal, it stays without. True
 /// when the portal took the name.
 fn register(connection: &Connection) -> bool {
-    let none: HashMap<&str, Value> = HashMap::new();
-    let named = connection.call_method(
-        Some(PORTAL),
-        PATH,
-        Some("org.freedesktop.host.portal.Registry"),
-        "Register",
-        &(APP_ID, none),
-    );
-    named.is_ok()
+    let none: HashMap<&str, Variant> = HashMap::new();
+    let registry = "org.freedesktop.host.portal.Registry";
+    call(connection, PATH, registry, "Register", &(APP_ID, none)).is_ok()
+}
+
+/// Has the portal do something with one of its objects and waits for the
+/// answer.
+fn call<B>(bus: &Connection, path: &str, interface: &str, method: &str, body: &B) -> zbus::Result<Message>
+where
+    B: zbus::export::serde::Serialize + zbus::DynamicType,
+{
+    block_on(bus.call_method(Some(PORTAL), path, Some(interface), method, body))
 }
 
 /// The name of the session for the `made`th request. A desktop that knows the
@@ -624,15 +599,15 @@ fn has_just(wanted: &Wanted, given: &Given) -> bool {
 }
 
 /// The hotkeys in the answer to a request.
-fn given(answer: &Value) -> Option<Given> {
-    let Value::Array(all) = answer else {
+fn given(answer: &Variant) -> Option<Given> {
+    let Variant::Array(all) = answer else {
         return None;
     };
-    let one = |v: &Value| {
-        let Value::Structure(s) = v else {
+    let one = |v: &Variant| {
+        let Variant::Structure(s) = v else {
             return None;
         };
-        let [Value::Str(id), Value::Dict(about)] = s.fields() else {
+        let [Variant::Str(id), Variant::Dict(about)] = s.fields() else {
             return None;
         };
         let keys: Option<&str> = about.get(&KEYS).ok()?;

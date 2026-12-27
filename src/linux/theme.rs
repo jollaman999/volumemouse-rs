@@ -9,10 +9,11 @@ use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, Window,
 };
-use zbus::blocking::{Connection, Proxy, proxy};
-use zbus::proxy::CacheProperties;
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::connection::Builder;
+use zbus::proxy::{self, CacheProperties, Proxy};
+use zbus::{OwnedVariant, Variant};
 
+use super::bus::{self, block_on};
 use super::x11::{Result, X11};
 use super::{logic, settings};
 
@@ -113,23 +114,22 @@ fn is_dark_name(name: &str) -> bool {
 /// Calls `tell` with the portal's color-scheme now and after each change.
 /// Without a portal that is no preference, until one tells of a change.
 fn watch_portal(tell: impl Fn(Option<u32>)) -> zbus::Result<()> {
-    let bus = Connection::session()?;
-    let portal: Proxy = proxy::Builder::new(&bus)
-        .destination(PORTAL)?
-        .path(PATH)?
-        .interface(SETTINGS)?
-        .cache_properties(CacheProperties::No)
-        .build()?;
-    let changes = portal.receive_signal("SettingChanged")?;
+    let bus = bus::open(Builder::session())?;
+    let portal = proxy::Builder::new(&bus)
+        .destination(PORTAL)
+        .path(PATH)
+        .interface(SETTINGS)
+        .cache_properties(CacheProperties::No);
+    let portal: Proxy = block_on(portal.build())?;
+    let changes = bus::Each(block_on(portal.receive_signal("SettingChanged"))?);
     // Older portals have only Read.
-    let now: OwnedValue = portal
-        .call("ReadOne", &(APPEARANCE, COLOR_SCHEME))
-        .or_else(|_| portal.call("Read", &(APPEARANCE, COLOR_SCHEME)))
-        .unwrap_or_else(|_| OwnedValue::from(0u32));
+    let read = |method: &str| block_on(portal.call(method, &(APPEARANCE, COLOR_SCHEME)));
+    let now: OwnedVariant =
+        read("ReadOne").or_else(|_| read("Read")).unwrap_or_else(|_| OwnedVariant::from(0u32));
     tell(number(&now));
     for change in changes {
         let body = change.body();
-        let Ok((namespace, key, value)) = body.deserialize::<(String, String, OwnedValue)>() else {
+        let Ok((namespace, key, value)) = body.deserialize::<(String, String, OwnedVariant)>() else {
             continue;
         };
         if namespace == APPEARANCE && key == COLOR_SCHEME {
@@ -140,10 +140,10 @@ fn watch_portal(tell: impl Fn(Option<u32>)) -> zbus::Result<()> {
 }
 
 /// The number in `value`; Read wraps it once more.
-fn number(value: &Value) -> Option<u32> {
+fn number(value: &Variant) -> Option<u32> {
     match value {
-        Value::U32(n) => Some(*n),
-        Value::Value(inner) => number(inner),
+        Variant::U32(n) => Some(*n),
+        Variant::Variant(inner) => number(inner),
         _ => None,
     }
 }
@@ -330,8 +330,8 @@ mod tests {
 
     #[test]
     fn numbers() {
-        assert_eq!(number(&Value::from(1u32)), Some(1));
-        assert_eq!(number(&Value::Value(Box::new(Value::from(2u32)))), Some(2));
-        assert_eq!(number(&Value::from("dark")), None);
+        assert_eq!(number(&Variant::from(1u32)), Some(1));
+        assert_eq!(number(&Variant::Variant(Box::new(Variant::from(2u32)))), Some(2));
+        assert_eq!(number(&Variant::from("dark")), None);
     }
 }

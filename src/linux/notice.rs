@@ -2,16 +2,16 @@
 //! of its own, so a slow or missing notification server holds up nothing.
 
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use zbus::MatchRule;
-use zbus::blocking::connection::Builder;
-use zbus::blocking::{Connection, MessageIterator};
-use zbus::message::{Message, Type};
-use zbus::zvariant::Value;
+use zbus::connection::Builder;
+use zbus::message::Type;
+use zbus::{Connection, MatchRule, Message, MessageStream, Variant};
 
 use super::Event;
+use super::bus::{self, block_on};
 use super::tray::Choice;
 
 const SERVER: &str = "org.freedesktop.Notifications";
@@ -60,8 +60,8 @@ impl Notice {
     fn ask(self) -> zbus::Result<Option<Choice>> {
         let bus = connect()?;
         // Before it is shown, so that nothing is missed.
-        let rule = MatchRule::builder().msg_type(Type::Signal).interface(SERVER)?.path(PATH)?.build();
-        let signals = MessageIterator::for_match_rule(rule, &bus, Some(64))?;
+        let rule = MatchRule::builder().msg_type(Type::Signal).interface(SERVER).path(PATH).build()?;
+        let signals = bus::Each(block_on(MessageStream::for_match_rule(rule, &bus, NonZeroUsize::new(64)))?);
         let able: Vec<String> =
             call(&bus, "GetCapabilities", &()).and_then(|r| r.body().deserialize()).unwrap_or_default();
         let (name, _, _, _): (String, String, String, String) =
@@ -100,7 +100,7 @@ impl Notice {
     }
 
     fn send(&self, bus: &Connection, able: &[String], server: &str) -> zbus::Result<Message> {
-        let hints = HashMap::from([("desktop-entry", Value::from(NAME))]);
+        let hints = HashMap::from([("desktop-entry", Variant::from(NAME))]);
         let (body, actions) = (self.text(able), self.actions(able, server));
         call(bus, "Notify", &(NAME, 0u32, NAME, self.title.as_str(), body, actions, hints, -1i32))
     }
@@ -129,14 +129,14 @@ impl Notice {
 }
 
 fn connect() -> zbus::Result<Connection> {
-    Builder::session()?.method_timeout(PATIENCE).build()
+    bus::open(Builder::session().method_timeout(PATIENCE))
 }
 
 fn call<B>(bus: &Connection, method: &str, body: &B) -> zbus::Result<Message>
 where
-    B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
+    B: zbus::export::serde::Serialize + zbus::DynamicType,
 {
-    bus.call_method(Some(SERVER), PATH, Some(SERVER), method, body)
+    block_on(bus.call_method(Some(SERVER), PATH, Some(SERVER), method, body))
 }
 
 fn has(able: &[String], what: &str) -> bool {
