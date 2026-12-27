@@ -22,7 +22,7 @@ jobs:
       CARGO_TERM_COLOR: always
       RUSTFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal
@@ -49,13 +49,13 @@ jobs:
           screencapture -x shots/settings.png
           test "$(pgrep -x volumemouse-rs | wc -l)" -eq 2
           pkill -x volumemouse-rs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: shots-${{ matrix.os }}
           path: shots
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.os == 'macos-15-intel'
         with:
           name: volumemouse-rs-mac
