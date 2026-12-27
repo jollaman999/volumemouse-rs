@@ -2,11 +2,12 @@
 //! as a value of HKCU\...\CurrentVersion\Run. Also what the settings
 //! window needs from Windows.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 
 use eframe::egui::{Rect, pos2};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, LPARAM, POINT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, LPARAM, POINT, WPARAM,
 };
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Gdi::{
@@ -197,16 +198,13 @@ pub fn start_window() {
 /// open to the front.
 pub fn window() -> Result<(), String> {
     let (mutex, first) = unsafe {
-        // Held until the process ends or the new version's window opens.
+        // Held until the window is closed.
         let mutex = CreateMutexW(None, false, w!("Local\\volumemouse-rs-settings"));
         let first = mutex.is_err() || GetLastError() != ERROR_ALREADY_EXISTS;
         (mutex, first)
     };
     if first {
-        if ui::run(&Windows)? {
-            if let Ok(mutex) = mutex {
-                let _ = unsafe { CloseHandle(mutex) };
-            }
+        if ui::run(&Windows { mutex: Cell::new(mutex.ok()) })? {
             let exe = update::locate().map_err(|e| e.to_string())?;
             let started = std::process::Command::new(exe).args(["--settings", ui::UPDATED]).spawn();
             started.map_err(|e| e.to_string())?;
@@ -214,7 +212,7 @@ pub fn window() -> Result<(), String> {
         return Ok(());
     }
     unsafe {
-        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), &HSTRING::from(ui::title(&Windows))) {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), &HSTRING::from(ui::title(&Windows::default()))) {
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
@@ -247,7 +245,11 @@ fn tell(message: u32, wp: usize) -> usize {
     answer
 }
 
-struct Windows;
+#[derive(Default)]
+struct Windows {
+    /// Has no other window open.
+    mutex: Cell<Option<HANDLE>>,
+}
 
 impl Host for Windows {
     fn state(&self) -> Option<fn() -> String> {
@@ -330,7 +332,7 @@ impl Host for Windows {
     /// until it was drawn as that of the active one.
     fn themed(&self) -> bool {
         unsafe {
-            let title = HSTRING::from(ui::title(&Windows));
+            let title = HSTRING::from(ui::title(self));
             let Ok(hwnd) = FindWindowW(PCWSTR::null(), &title) else {
                 return true;
             };
@@ -368,6 +370,12 @@ impl Host for Windows {
 
     fn open_page(&self, url: &str) {
         tray::open_page(url);
+    }
+
+    fn closed(&self) {
+        if let Some(mutex) = self.mutex.take() {
+            let _ = unsafe { CloseHandle(mutex) };
+        }
     }
 }
 

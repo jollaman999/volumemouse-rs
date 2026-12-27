@@ -337,16 +337,16 @@ pub fn window() {
     exe();
     let x = if is_wayland() { None } else { X11::connect().ok() };
     let host = Linux { x, ..Linux::default() };
-    // Held until the process ends.
-    let Some(_lock) = first("-settings") else {
+    let Some(lock) = first("-settings") else {
         if let Some(x) = &host.x {
             raise(x, &ui::title(&host));
         }
         return;
     };
+    host.lock.replace(lock);
     let failed = match ui::run(&host) {
         Ok(false) => return,
-        // The same process, as in [`restart`]: that also lets go of the lock.
+        // The same process, as in [`restart`].
         Ok(true) => match exe() {
             Some(exe) => Command::new(exe).args(["--settings", ui::UPDATED]).exec().to_string(),
             None => return,
@@ -421,6 +421,8 @@ const KEYS_FOR: Duration = Duration::from_millis(5);
 
 #[derive(Default)]
 struct Linux {
+    /// Held while the window is open.
+    lock: RefCell<Option<File>>,
     /// None in a Wayland session.
     x: Option<X11>,
     keys: Cell<Option<(Instant, [u8; 32])>>,
@@ -521,6 +523,10 @@ impl Host for Linux {
 
     fn open_page(&self, url: &str) {
         open_page(url);
+    }
+
+    fn closed(&self) {
+        self.lock.take();
     }
 
     fn lend_hotkeys(&self, on: bool) {

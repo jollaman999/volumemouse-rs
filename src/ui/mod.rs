@@ -124,6 +124,9 @@ pub trait Host {
     fn restart_running(&self);
     /// Opens an address in the browser.
     fn open_page(&self, url: &str);
+    /// The window is gone, though its process may go on to put a new version
+    /// in place: lets another window open.
+    fn closed(&self) {}
 }
 
 /// What draws the window: OpenGL, and Direct3D where that fails.
@@ -233,6 +236,7 @@ pub fn run(host: &dyn Host) -> Result<bool, String> {
             break;
         }
     }
+    host.closed();
     let mut updates = updates.borrow_mut();
     updates.finish(host);
     result.map(|()| updates.reopens)
