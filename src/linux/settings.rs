@@ -49,8 +49,18 @@ fn own_dir() -> Option<PathBuf> {
 }
 
 pub fn load() -> Settings {
-    let file = own_dir().and_then(|dir| std::fs::read_to_string(dir.join("settings")).ok());
+    let file = own_dir().and_then(|dir| read(&dir.join("settings")).ok());
     parse(&file.unwrap_or_default())
+}
+
+/// The text of a file, empty for one that is not there. What is not UTF-8
+/// spoils only the lines it is in.
+fn read(path: &Path) -> std::io::Result<String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
 }
 
 fn parse(file: &str) -> Settings {
@@ -62,8 +72,14 @@ fn parse(file: &str) -> Settings {
 /// next read.
 pub fn save(settings: &Settings) {
     if let Some(dir) = own_dir() {
-        let _ = replace(&dir.join("settings"), &print(settings));
+        let _ = change(&dir.join("settings"), |_| print(settings));
     }
+}
+
+/// Has a file hold what `new` makes of its text. One that cannot be read
+/// stays as it is: what is in it was not taken into account.
+fn change(path: &Path, new: impl FnOnce(&str) -> String) -> std::io::Result<()> {
+    replace(path, &new(&read(path)?))
 }
 
 fn print(settings: &Settings) -> String {
@@ -80,14 +96,13 @@ pub struct Updates;
 
 impl Updates {
     fn get(name: &str) -> Option<String> {
-        let file = std::fs::read_to_string(own_dir()?.join("updates")).ok()?;
+        let file = read(&own_dir()?.join("updates")).ok()?;
         logic::entries(&file).find(|(n, _)| *n == name).map(|(_, v)| v.to_string())
     }
 
     fn set(name: &str, value: &str) {
         if let Some(path) = own_dir().map(|dir| dir.join("updates")) {
-            let file = std::fs::read_to_string(&path).unwrap_or_default();
-            let _ = replace(&path, &logic::with_entry(&file, name, value));
+            let _ = change(&path, |file| logic::with_entry(file, name, value));
         }
     }
 }
@@ -558,6 +573,24 @@ mod tests {
         assert_eq!(parse(&print(&back)), back);
         assert_eq!(parse(""), Settings::default());
         assert_eq!(parse("Step=x\nHotUp=\n[more]\n"), Settings::default());
+    }
+
+    #[test]
+    fn a_broken_file_loses_no_more_than_it_has_to() {
+        let dir = std::env::temp_dir().join(format!("volumemouse-rs-read-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        let path = dir.join("settings");
+        assert_eq!(read(&path).unwrap(), "");
+        std::fs::write(&path, b"Step=7\nHotUp=\xff\xfe\nHotMute=F9\n").unwrap();
+        let s = parse(&read(&path).unwrap());
+        assert_eq!(s, Settings { step: 7, hot_mute: Hotkey::parse("F9"), ..Settings::default() });
+        change(&path, |file| format!("{}more", file.lines().next().unwrap())).unwrap();
+        assert_eq!(read(&path).unwrap(), "Step=7more");
+        // Not taken for one that is not there.
+        assert!(read(&dir.join("folder")).is_err());
+        assert!(change(&dir.join("folder"), |_| "x".into()).is_err());
+        assert!(dir.join("folder").is_dir());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
