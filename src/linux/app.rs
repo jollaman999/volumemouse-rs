@@ -49,7 +49,7 @@ struct App {
     /// The language whose fonts the volume window has.
     lang: Lang,
     desktop: Desktop,
-    tray: Option<Tray>,
+    tray: Tray,
     /// When to read what the menu shows, or to look for a sound server.
     look_at: Option<Instant>,
     backlog: Backlog,
@@ -130,7 +130,7 @@ pub fn run() {
             let _ = events.send(Event::Update(event));
         }
     });
-    let tray = Tray::new(view, events.clone()).inspect_err(|e| show_error(e)).ok();
+    let tray = Tray::new(view, events.clone());
     let mut app = App {
         events,
         updates,
@@ -150,9 +150,7 @@ pub fn run() {
     };
     app.follow();
     app.run(&received);
-    if let Some(tray) = app.tray.take() {
-        tray.remove();
-    }
+    app.tray.remove();
 }
 
 impl Desktop {
@@ -632,15 +630,13 @@ impl App {
     }
 
     fn refresh_menu(&mut self) {
-        if let Some(tray) = &self.tray {
-            let (starts, outputs) = (settings::starts_at_sign_in(), self.audio.outputs());
-            let offer = match &self.found {
-                _ if self.installing => Offer::Busy,
-                Some(release) => Offer::Ready(release.version.clone()),
-                None => Offer::None,
-            };
-            tray.update(View { settings: self.settings, starts, outputs, offer, failed: self.failed });
-        }
+        let (starts, outputs) = (settings::starts_at_sign_in(), self.audio.outputs());
+        let offer = match &self.found {
+            _ if self.installing => Offer::Busy,
+            Some(release) => Offer::Ready(release.version.clone()),
+            None => Offer::None,
+        };
+        self.tray.update(View { settings: self.settings, starts, outputs, offer, failed: self.failed });
     }
 }
 

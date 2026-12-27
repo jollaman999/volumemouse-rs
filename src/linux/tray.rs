@@ -1,7 +1,8 @@
 //! The tray icon and its menu, a StatusNotifierItem over D-Bus.
 
 use std::sync::OnceLock;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::Duration;
 
 use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem, SubMenu};
@@ -46,7 +47,7 @@ pub enum Offer {
 }
 
 /// What the menu shows.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct View {
     pub settings: Settings,
     pub starts: bool,
@@ -220,17 +221,19 @@ fn add_edge(data: &mut [u8], size: usize) {
     }
 }
 
-pub enum Tray {
+/// The icon at the panel.
+enum Shown {
     /// The left button opens the menu.
     Menu(Handle<Item<true>>),
     /// The left button opens the settings.
     Settings(Handle<Item<false>>),
 }
 
-impl Tray {
+impl Shown {
     /// Shows the icon, or, while there is no tray yet, as soon as there is
-    /// one. Fails without a session bus.
-    pub fn new(view: View, events: Sender<Event>) -> Result<Self, String> {
+    /// one. Fails without a session bus, and when the panel ends before it
+    /// answered.
+    fn new(view: View, events: Sender<Event>) -> Result<Self, String> {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         let scroll_unit = ScrollUnit::of(&desktop);
         if left_opens_menu(&desktop) {
@@ -243,14 +246,15 @@ impl Tray {
         .map_err(|e| e.to_string())
     }
 
-    pub fn update(&self, view: View) {
+    /// Whether the icon is still there to be changed.
+    fn update(&self, view: View) -> bool {
         match self {
-            Self::Menu(handle) => _ = handle.update(|item| item.view = view),
-            Self::Settings(handle) => _ = handle.update(|item| item.view = view),
+            Self::Menu(handle) => handle.update(|item| item.view = view).is_some(),
+            Self::Settings(handle) => handle.update(|item| item.view = view).is_some(),
         }
     }
 
-    pub fn remove(self) {
+    fn remove(&self) {
         match self {
             Self::Menu(handle) => handle.shutdown().wait(),
             Self::Settings(handle) => handle.shutdown().wait(),
@@ -258,9 +262,149 @@ impl Tray {
     }
 }
 
+enum Told {
+    View(View),
+    /// The program ends. Dropped once the icon is gone.
+    Remove(#[allow(dead_code)] Sender<()>),
+}
+
+/// How long after the icon could not be shown it is tried again, and the
+/// longest that gets to be.
+const RETRY: Duration = Duration::from_secs(1);
+const RETRY_MOST: Duration = Duration::from_secs(60);
+/// How long the end of the program waits for a panel to take the icon away.
+/// It goes with the program anyway.
+const FAREWELL: Duration = Duration::from_secs(1);
+
+/// The icon, shown and changed by a thread of its own: each waits for the
+/// panel, which may be slow or hang.
+pub struct Tray(Sender<Told>);
+
+impl Tray {
+    pub fn new(view: View, events: Sender<Event>) -> Self {
+        let (tell, told) = channel();
+        std::thread::spawn(move || {
+            keep(view, &told, |view| Shown::new(view, events.clone()), Shown::update, Shown::remove);
+        });
+        Self(tell)
+    }
+
+    pub fn update(&self, view: View) {
+        let _ = self.0.send(Told::View(view));
+    }
+
+    pub fn remove(self) {
+        let (gone, wait) = channel();
+        let _ = self.0.send(Told::Remove(gone));
+        let _ = wait.recv_timeout(FAREWELL);
+    }
+}
+
+/// Keeps an icon there that shows the last view told of, until told to
+/// remove it.
+fn keep<T>(
+    mut view: View,
+    told: &Receiver<Told>,
+    show: impl Fn(View) -> Result<T, String>,
+    update: impl Fn(&T, View) -> bool,
+    remove: impl Fn(&T),
+) {
+    let mut shown = None;
+    let (mut wait, mut said) = (RETRY, false);
+    loop {
+        if shown.is_none() {
+            match show(view.clone()) {
+                Ok(icon) => (shown, wait, said) = (Some(icon), RETRY, false),
+                // Once: it may go on for as long as there is no bus.
+                Err(e) if !said => {
+                    eprintln!("volumemouse-rs: no tray icon yet: {e}");
+                    said = true;
+                }
+                Err(_) => {}
+            }
+        }
+        let first = match &shown {
+            Some(_) => told.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            None => told.recv_timeout(wait),
+        };
+        let first = match first {
+            Ok(first) => first,
+            Err(RecvTimeoutError::Timeout) => {
+                wait = (wait * 2).min(RETRY_MOST);
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        // Of those that came while the panel was busy, the last one counts.
+        for told in std::iter::once(first).chain(told.try_iter()) {
+            match told {
+                Told::View(new) => view = new,
+                Told::Remove(_gone) => {
+                    shown.iter().for_each(&remove);
+                    return;
+                }
+            }
+        }
+        if shown.as_ref().is_some_and(|icon| !update(icon, view.clone())) {
+            shown = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
     use super::*;
+
+    fn view(step: u32) -> View {
+        let settings = Settings { step, ..Settings::default() };
+        View { settings, starts: false, outputs: Outputs::default(), offer: Offer::None, failed: false }
+    }
+
+    /// What is done at a panel that fails the first `fails` times to show the
+    /// icon and loses it at its first change.
+    fn done(fails: u32, tell: impl FnOnce(&Sender<Told>)) -> Vec<String> {
+        let (tx, rx) = channel();
+        tell(&tx);
+        let (done, tries) = (RefCell::new(Vec::new()), Cell::new(0));
+        let log = |what: &str, step: u32| done.borrow_mut().push(format!("{what} {step}"));
+        let show = |view: View| {
+            tries.set(tries.get() + 1);
+            log("show", view.settings.step);
+            if tries.get() <= fails { Err("no panel".to_string()) } else { Ok(tries.get()) }
+        };
+        let update = |icon: &u32, view: View| {
+            log("update", view.settings.step);
+            *icon > fails + 1
+        };
+        keep(view(1), &rx, show, update, |icon| log("remove", *icon));
+        done.into_inner()
+    }
+
+    #[test]
+    fn the_icon_shows_the_last_view_and_goes_at_the_end() {
+        let end = |tx: &Sender<Told>| tx.send(Told::Remove(channel().0)).unwrap();
+        assert_eq!(done(0, end), ["show 1", "remove 1"]);
+        // All of these came while the panel was busy with the first.
+        let views = |tx: &Sender<Told>| (2..5).for_each(|step| tx.send(Told::View(view(step))).unwrap());
+        let late = |tx: &Sender<Told>, after: Duration| {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                end(&tx);
+            });
+        };
+        // The panel lost it: it is shown again as it is now.
+        let got = done(0, |tx| {
+            views(tx);
+            late(tx, RETRY / 2);
+        });
+        assert_eq!(got, ["show 1", "update 4", "show 4", "remove 2"]);
+        // One the panel did not take is shown later, though nothing changes.
+        let got = done(1, |tx| late(tx, RETRY * 3 / 2));
+        assert_eq!(got, ["show 1", "show 1", "remove 2"]);
+    }
 
     #[test]
     fn icon_bytes() {

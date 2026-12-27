@@ -7,7 +7,7 @@ pub struct Output {
 }
 
 /// The output devices in the order of the OS, and the default one's id.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Outputs {
     pub list: Vec<Output>,
     pub current: Option<String>,
