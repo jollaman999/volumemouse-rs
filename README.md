@@ -92,7 +92,7 @@ Click it for the menu, or click it with the middle button to mute:
   that another program uses is shown in red, and works within a few seconds after
   that program lets go of it. Windows keeps F12 alone for debuggers, but F12
   with Ctrl, Alt or Shift works
-- **Wheel**, below the hotkeys: keys that make the wheel change the volume
+- **Wheel anywhere**, below the hotkeys: keys that make the wheel change the volume
   anywhere on the screen. Click the field, hold one or more of Ctrl, Alt,
   Shift and Win, and turn the wheel
 - **Updates**: the version, a button to look for a new one, and whether and how

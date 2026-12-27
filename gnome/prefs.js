@@ -159,7 +159,7 @@ const WheelRow = GObject.registerClass(
 class VolumemouseWheelRow extends Adw.ActionRow {
     constructor(settings) {
         const t = text(settings);
-        super({title: t.hotWheel, activatable: true});
+        super({title: t.hotWheel, subtitle: t.hotWheelNote, activatable: true});
         this._settings = settings;
         this._label = new Gtk.Label({valign: Gtk.Align.CENTER, css_classes: ['dim-label']});
         this.add_suffix(this._label);
@@ -219,7 +219,7 @@ class VolumemouseWheelRow extends Adw.ActionRow {
     _sync() {
         const t = text(this._settings);
         const keys = this._settings.get_string(KEY);
-        this._label.label = this._waiting ? t.turnWheel : keys ? `${keys}+${t.hotWheel}` : '';
+        this._label.label = this._waiting ? t.turnWheel : keys ? `${keys}+${t.wheel}` : '';
         this._clear.sensitive = Boolean(keys);
     }
 

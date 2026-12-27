@@ -309,6 +309,8 @@ impl Form {
             line(ui);
             ui.add_enabled_ui(self.wheel_works, |ui| {
                 row(ui, t.hot_wheel, None, KEYS_WIDTH, |ui| self.hot_wheel(ui));
+                // Across the card: beside the field it would take many lines.
+                note(ui, t.hot_wheel_note);
             });
         });
         if let Some(text) = self.warning() {
@@ -430,7 +432,7 @@ impl Form {
         let label = if waits {
             RichText::new(t.turn_wheel)
         } else if let Some(keys) = keys {
-            let label = RichText::new(format!("{keys}+{}", t.hot_wheel));
+            let label = RichText::new(format!("{keys}+{}", t.wheel));
             if self.wheel_missing { label.color(k.bad) } else { label }
         } else {
             RichText::new(t.no_hotkey).color(k.text_dim)
