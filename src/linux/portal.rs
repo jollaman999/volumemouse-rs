@@ -378,6 +378,9 @@ impl Worker {
         let (Some(path), Some(name)) = (header.path(), header.member()) else {
             return Ok(());
         };
+        if !is_from(&sender(signal), name, &self.owner) {
+            return Ok(());
+        }
         let body = signal.body();
         match name.as_str() {
             "Response" => {
@@ -569,6 +572,13 @@ fn sender(message: &Message) -> String {
     message.header().sender().map(|name| name.to_string()).unwrap_or_default()
 }
 
+/// Whether a signal of this name comes from who is to send it: the bus or
+/// the `portal`. Anyone on the bus can send it to this program, whatever the
+/// match rules say.
+fn is_from(sender: &str, signal: &str, portal: &str) -> bool {
+    sender == if signal == OWNER_CHANGED { BUS } else { portal } && !sender.is_empty()
+}
+
 /// What a new owner of the portal's name means for the session.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Turn {
@@ -743,6 +753,18 @@ mod tests {
         assert_eq!(turn(":1.9", "", ":1.9"), Turn::Same);
         // One that never had a session.
         assert_eq!(turn("", ":1.9", ""), Turn::Same);
+    }
+
+    #[test]
+    fn signals_of_others_are_not_heard() {
+        assert!(is_from(":1.5", "Activated", ":1.5"));
+        assert!(!is_from(":1.6", "Activated", ":1.5"));
+        assert!(!is_from(BUS, "Activated", ":1.5"));
+        assert!(is_from(BUS, OWNER_CHANGED, ":1.5"));
+        assert!(!is_from(":1.5", OWNER_CHANGED, ":1.5"));
+        // No portal is known.
+        assert!(!is_from("", "Activated", ""));
+        assert!(is_from(BUS, OWNER_CHANGED, ""));
     }
 
     #[test]
