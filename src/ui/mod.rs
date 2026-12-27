@@ -1425,6 +1425,12 @@ mod tests {
             let sliders = [t.step, t.max_volume, t.osd_size, t.osd_time, t.osd_opacity];
             let lists = [t.language, t.osd_style, t.osd_place, t.update_every];
             let hotkeys = keys::Slot::ALL.map(|slot| slot.name(t));
+            // In the volume window, where letters are larger and bold.
+            let unmutable = t.pair(t.microphone, t.cannot_mute);
+            let message = width(&unmutable) * 15.0 / 14.0;
+            if message > 240.0 - 2.0 * 14.0 {
+                long.push(format!("{lang:?} {unmutable}: {message}"));
+            }
             for (texts, room) in [
                 (&sliders[..], beside(look::SLIDER_WIDTH)),
                 (&lists[..], beside(look::FIELD_WIDTH)),
