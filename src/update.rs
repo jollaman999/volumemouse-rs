@@ -923,7 +923,8 @@ mod tests {
         assert_eq!(names(&folder), ["volumemouse-rs"]);
         // One that was cut short holds nothing up.
         let (left, lock) = work_paths(&program).unwrap();
-        fs::create_dir(&left).unwrap();
+        // Not open to a group, whatever the umask is.
+        create_own_folder(&left).unwrap();
         fs::write(left.join("new"), "half").unwrap();
         fs::write(lock, "").unwrap();
         let work = Work::begin(&program).unwrap();
