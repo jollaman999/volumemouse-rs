@@ -26,7 +26,9 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleW, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::{
@@ -134,6 +136,14 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 fn show_error(e: impl std::fmt::Display) {
     let text = HSTRING::from(format!("volumemouse-rs: {e}"));
     unsafe { MessageBoxW(None, &text, w!("volumemouse-rs"), MB_OK | MB_ICONERROR) };
+}
+
+/// Has libraries that are loaded by name come from Windows' own folder, not
+/// from the program's, the current one or one of PATH, where others may have
+/// put some. To be called first. What the program is linked with is loaded
+/// before it.
+pub fn load_from_system() {
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
 }
 
 /// The settings window alone, in a process of its own.

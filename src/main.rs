@@ -34,6 +34,8 @@ mod win;
 
 fn main() {
     #[cfg(windows)]
+    win::load_from_system();
+    #[cfg(windows)]
     if std::env::args().any(|arg| arg == "--settings") {
         win::open_settings();
     } else {

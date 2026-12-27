@@ -210,6 +210,8 @@ pub fn run(host: &dyn Host) -> Result<bool, String> {
                 .with_maximize_button(false)
                 .with_icon(window_icon()),
             renderer,
+            #[cfg(windows)]
+            wgpu_options: direct3d(),
             centered: true,
             ..Default::default()
         };
@@ -240,6 +242,17 @@ pub fn run(host: &dyn Host) -> Result<bool, String> {
     let mut updates = updates.borrow_mut();
     updates.finish(host);
     result.map(|()| updates.reopens)
+}
+
+/// Direct3D with the shader compiler that is part of Windows. wgpu would
+/// first look everywhere for another one, which is not shipped.
+#[cfg(windows)]
+fn direct3d() -> eframe::egui_wgpu::WgpuConfiguration {
+    let mut options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
+        setup.instance_descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+    }
+    options
 }
 
 /// Has the window drawn when `state` tells something else, for as long as the
