@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
-use smithay_client_toolkit::globals::GlobalData;
+use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop::channel::{self, Channel};
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -18,7 +18,7 @@ use smithay_client_toolkit::reexports::client::protocol::{
     wl_output, wl_pointer, wl_seat, wl_shm, wl_surface,
 };
 use smithay_client_toolkit::reexports::client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    Connection, EventQueue, Proxy, QueueHandle, Weak,
 };
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
@@ -40,10 +40,7 @@ use smithay_client_toolkit::shell::wlr_layer::{
 };
 use smithay_client_toolkit::shm::slot::SlotPool;
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
-use smithay_client_toolkit::{
-    delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_shm, registry_handlers,
-};
+use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 
 use super::draw::{Paint, Painter};
 use super::{Event, OsdEvent};
@@ -82,9 +79,9 @@ impl Osd {
         let shm = Shm::bind(&globals, &qh).ok()?;
         let pool = SlotPool::new(4096, &shm).ok()?;
         let fractional = globals
-            .bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, GlobalData)
+            .bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, Silent)
             .ok()
-            .zip(globals.bind::<WpViewporter, _, _>(&qh, 1..=1, GlobalData).ok());
+            .zip(globals.bind::<WpViewporter, _, _>(&qh, 1..=1, Silent).ok());
         let registry = RegistryState::new(&globals);
         let seats = SeatState::new(&globals, &qh);
         let outputs = OutputState::new(&globals, &qh);
@@ -317,8 +314,8 @@ impl State {
                 let surface = self.compositor.create_surface(&self.qh);
                 let fraction = self.fractional.as_ref().map(|(manager, viewporter)| {
                     (
-                        manager.get_fractional_scale(&surface, &self.qh, surface.downgrade()),
-                        viewporter.get_viewport(&surface, &self.qh, GlobalData),
+                        manager.get_fractional_scale(&surface, &self.qh, ScaleOf(surface.downgrade())),
+                        viewporter.get_viewport(&surface, &self.qh, Silent),
                     )
                 });
                 let layer = self.layer_shell.create_layer_surface(
@@ -525,8 +522,13 @@ fn scaled(layout: &Layout, size: i32, scale: u32) -> Layout {
 }
 
 /// How far the wheel turned, up being positive, in [`NOTCH`] parts of a
-/// notch. `scrolled` keeps what is left of a touchpad's way.
+/// notch, which newer compositors count in themselves. `scrolled` keeps what
+/// is left of a touchpad's way.
 fn turned(axis: &AxisScroll, scrolled: &mut f64) -> i32 {
+    if axis.value120 != 0 {
+        *scrolled = 0.0;
+        return -axis.value120;
+    }
     if axis.discrete != 0 {
         *scrolled = 0.0;
         return -axis.discrete * NOTCH;
@@ -606,19 +608,20 @@ impl CompositorHandler for State {
     }
 }
 
-type SurfaceRef = smithay_client_toolkit::reexports::client::Weak<wl_surface::WlSurface>;
+/// The surface a scale is for.
+struct ScaleOf(Weak<wl_surface::WlSurface>);
 
-impl Dispatch<WpFractionalScaleV1, SurfaceRef> for State {
+impl Dispatch2<WpFractionalScaleV1, State> for ScaleOf {
     fn event(
-        state: &mut Self,
+        &self,
+        state: &mut State,
         _: &WpFractionalScaleV1,
         event: wp_fractional_scale_v1::Event,
-        surface: &SurfaceRef,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        _: &QueueHandle<State>,
     ) {
         if let (wp_fractional_scale_v1::Event::PreferredScale { scale }, Ok(surface)) =
-            (event, surface.upgrade())
+            (event, self.0.upgrade())
         {
             state.rescale(&surface, scale);
         }
@@ -651,7 +654,7 @@ impl SeatHandler for State {
             let theme = ThemeSpec::default();
             let shm = self.shm.wl_shm();
             self.pointer =
-                self.seats.get_pointer_with_theme(qh, &seat, shm, cursor, theme).ok();
+                self.seats.get_pointer_with_theme::<_, ()>(qh, &seat, shm, cursor, theme).ok();
         }
     }
     fn remove_capability(
@@ -702,48 +705,15 @@ impl ProvidesRegistryState for State {
     registry_handlers![OutputState, SeatState];
 }
 
-delegate_compositor!(State);
-delegate_layer!(State);
-delegate_output!(State);
-delegate_pointer!(State);
 delegate_registry!(State);
-delegate_seat!(State);
-delegate_shm!(State);
+delegate_dispatch2!(State);
 
-impl Dispatch<WpFractionalScaleManagerV1, GlobalData> for State {
-    fn event(
-        _: &mut Self,
-        _: &WpFractionalScaleManagerV1,
-        _: <WpFractionalScaleManagerV1 as Proxy>::Event,
-        _: &GlobalData,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
+/// For what tells nothing: the viewports and the makers of these and of the
+/// scales.
+struct Silent;
 
-impl Dispatch<WpViewporter, GlobalData> for State {
-    fn event(
-        _: &mut Self,
-        _: &WpViewporter,
-        _: <WpViewporter as Proxy>::Event,
-        _: &GlobalData,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
-
-impl Dispatch<WpViewport, GlobalData> for State {
-    fn event(
-        _: &mut Self,
-        _: &WpViewport,
-        _: <WpViewport as Proxy>::Event,
-        _: &GlobalData,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
+impl<I: Proxy> Dispatch2<I, State> for Silent {
+    fn event(&self, _: &mut State, _: &I, _: I::Event, _: &Connection, _: &QueueHandle<State>) {}
 }
 
 #[cfg(test)]
@@ -777,12 +747,18 @@ mod tests {
 
     #[test]
     fn wheels_and_touchpads() {
-        let (mut rest, scroll) = (0.0, |absolute, discrete| AxisScroll { absolute, discrete, stop: false });
+        let scroll = |absolute, discrete| AxisScroll { absolute, discrete, ..Default::default() };
+        let mut rest = 0.0;
         assert_eq!(turned(&scroll(15.0, 1), &mut rest), -120);
         assert_eq!(turned(&scroll(-30.0, -2), &mut rest), 240);
         let sum: i32 = (0..30).map(|_| turned(&scroll(-0.55, 0), &mut rest)).sum();
         assert_eq!(sum, 132);
         assert_eq!(turned(&AxisScroll { stop: true, ..Default::default() }, &mut rest), 0);
+        assert_eq!(rest, 0.0);
+        // A wheel with finer steps than notches, and one without.
+        let fine = |absolute, value120| AxisScroll { absolute, value120, ..Default::default() };
+        assert_eq!(turned(&fine(3.75, 30), &mut rest), -30);
+        assert_eq!(turned(&fine(-15.0, -120), &mut rest), NOTCH);
         assert_eq!(rest, 0.0);
     }
 }
