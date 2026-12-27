@@ -211,15 +211,30 @@ await test('a version is told once', async () => {
     eq(start(settings, true).found, [null]);
 });
 
-await test('a failure waits for the next turn', async () => {
+await test('a failure is tried again soon', async () => {
     const t = start(new Settings(), true, new Error('no network'));
     await pass(30);
     eq([t.asked, t.found, t.settings.values['update-looked']], [1, [null], 0]);
+    for (const [i, gap] of [900, 1800, HOUR, HOUR].entries()) {
+        await pass(gap - 1);
+        eq(t.asked, i + 1);
+        await pass(1);
+        eq(t.asked, i + 2);
+    }
+    // The settings window got an answer meanwhile.
+    t.settings.set_int64('update-looked', now);
     await pass(6 * HOUR - 1);
-    eq(t.asked, 1);
-    t.answer = '0.3.1';
+    eq(t.asked, 5);
     await pass(1);
-    eq([t.asked, t.found, t.told], [2, [null, '0.3.1'], 1]);
+    eq(t.asked, 6);
+    t.answer = '0.3.1';
+    await pass(900);
+    eq([t.asked, t.found, t.told], [7, [null, '0.3.1'], 1]);
+    // Then as often as set again.
+    await pass(6 * HOUR - 1);
+    eq(t.asked, 7);
+    await pass(1);
+    eq(t.asked, 8);
 });
 
 await test('turned off, it does not look', async () => {

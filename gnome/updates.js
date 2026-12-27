@@ -10,6 +10,12 @@ export const HOURS = [1, 6, 12, 24, 168];
 const HOUR = 3600;
 
 /**
+ * Seconds from a look that failed to the next. Twice as long after each
+ * further one, up to an hour.
+ */
+const RETRY = 900;
+
+/**
  * Seconds before any look: the network may not be there yet when the user
  * has just signed in or woken the computer.
  */
@@ -79,6 +85,7 @@ export class Updates {
         this._tell = tell;
         this._starting = starting;
         this._tried = 0;
+        this._failed = 0;
         this._timer = 0;
         this._asking = null;
 
@@ -88,6 +95,7 @@ export class Updates {
             'changed::update-told', () => offer(known(settings, version)),
             'changed::update-looked', () => {
                 this._starting = false;
+                this._failed = 0;
                 this._plan();
             },
             'changed::update-check', () => this._plan(),
@@ -114,6 +122,11 @@ export class Updates {
     /** Seconds until the next look. */
     _wait() {
         const now = unixNow();
+        // Not when the clock was set back since.
+        if (this._failed && now >= this._tried) {
+            const gap = Math.min(RETRY * 2 ** (this._failed - 1), HOUR);
+            return Math.max(0, gap - (now - this._tried));
+        }
         const looked = this._settings.get_int64('update-looked');
         const last = looked > now ? this._tried : Math.max(looked, this._tried);
         return untilNext(now, last, this._settings.get_uint('update-hours'), this._starting);
@@ -155,6 +168,7 @@ export class Updates {
         if (asking.is_cancelled())
             return;
         this._starting = false;
+        this._failed = latest === null ? this._failed + 1 : 0;
         if (latest !== null) {
             const before = known(this._settings, this._version);
             keep(this._settings, this._version, latest, now);

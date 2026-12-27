@@ -652,6 +652,9 @@ const QUIET: Duration = Duration::from_secs(30);
 /// sleeps.
 const NAP: Duration = Duration::from_secs(15 * 60);
 const HOUR: u64 = 3600;
+/// How long after a look that failed the next one is, in seconds. Twice as
+/// long after each further one, up to an hour.
+const RETRY: u64 = 900;
 /// A look this far in the future, in seconds, was just now by a clock set
 /// back a little.
 const SLACK: u64 = 300;
@@ -686,11 +689,13 @@ fn watch(
     let begin = Instant::now() + quiet;
     let mut last = store.looked();
     let mut starting = true;
+    // The looks that failed since the last answer.
+    let mut failed = 0;
     loop {
         let settings = store.settings();
         let mut due = Duration::MAX;
         let got = if settings.update_check {
-            due = until_due(unix_now(), last, settings.update_hours, starting);
+            due = until_due(unix_now(), last, gap(settings.update_hours, starting, failed));
             let wait = due.max(begin.saturating_duration_since(Instant::now()));
             asked.recv_timeout(wait.min(NAP))
         } else {
@@ -712,7 +717,10 @@ fn watch(
                 let now = unix_now();
                 (last, starting) = (Some(now), false);
                 if found.is_ok() {
+                    failed = 0;
                     store.set_looked(now);
+                } else {
+                    failed = failed.saturating_add(1);
                 }
                 if let Ok(Some(release)) = found {
                     let tell = store.told().as_ref() != Some(&release.version);
@@ -732,10 +740,19 @@ fn unix_now() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
+/// The seconds between two looks. After a start the next is due once the
+/// last is an hour ago, and after `failed` ones in a row soon.
+fn gap(hours: u32, starting: bool, failed: u32) -> u64 {
+    match failed {
+        0 if starting => HOUR,
+        0 => u64::from(hours) * HOUR,
+        n => RETRY << (n - 1).min(2),
+    }
+}
+
 /// How long until the next look, `last` being the one before, both in Unix
-/// seconds. After a start it is due once the last is an hour ago.
-fn until_due(now: u64, last: Option<u64>, hours: u32, starting: bool) -> Duration {
-    let gap = if starting { HOUR } else { u64::from(hours) * HOUR };
+/// seconds, and `gap` what is to be between them.
+fn until_due(now: u64, last: Option<u64>, gap: u64) -> Duration {
     match last {
         Some(last) if last <= now + SLACK => Duration::from_secs((last + gap).saturating_sub(now)),
         _ => Duration::ZERO,
@@ -1070,7 +1087,7 @@ mod tests {
     #[test]
     fn a_look_is_due() {
         let now = 1_000_000_000;
-        let due = |last, hours, starting| until_due(now, last, hours, starting).as_secs();
+        let due = |last, hours, starting| until_due(now, last, gap(hours, starting, 0)).as_secs();
         for starting in [true, false] {
             assert_eq!(due(None, 6, starting), 0);
             // By a clock that was wrong then.
@@ -1085,6 +1102,15 @@ mod tests {
         // The computer slept past it.
         assert_eq!(due(Some(now - 30 * HOUR), 24, false), 0);
         assert_eq!(due(Some(now + SLACK), 1, false), HOUR + SLACK);
+    }
+
+    #[test]
+    fn a_failed_look_is_tried_again_soon() {
+        for starting in [true, false] {
+            let gaps = [1, 2, 3, 4, u32::MAX].map(|failed| gap(168, starting, failed));
+            assert_eq!(gaps, [900, 1800, 3600, 3600, 3600]);
+        }
+        assert_eq!(gap(1, false, u32::MAX), HOUR);
     }
 
     #[test]

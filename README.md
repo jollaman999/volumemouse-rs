@@ -109,7 +109,8 @@ volumemouse-rs asks GitHub for the latest release shortly after it starts and
 every 6 hours, or every hour, 12 hours, day or week. The settings window looks
 too when it opens. A new version is announced once and then offered in the
 menu and the settings window. Nothing is downloaded or installed until you
-click it. macOS shows no notification, only the offers.
+click it. macOS shows no notification, only the offers. A look that fails, such
+as without a network, is tried again after 15 minutes, then 30, then every hour.
 
 An update downloads the file for your system from the release over HTTPS,
 checks its SHA-256 against the release's `SHA256SUMS`, puts it in place of the
