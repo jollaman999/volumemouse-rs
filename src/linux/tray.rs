@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use ksni::blocking::{Handle, TrayMethods};
-use ksni::menu::{CheckmarkItem, MenuItem, StandardItem, SubMenu};
+use ksni::menu::{CheckmarkItem, MenuItem, StandardItem, Submenu};
 
 use super::logic::{ScrollUnit, left_opens_menu};
 use super::{Event, text};
@@ -82,7 +82,7 @@ impl<const MENU: bool> ksni::Tray for Item<MENU> {
     const MENU_ON_ACTIVATE: bool = MENU;
 
     /// Not called with `MENU`.
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _token: Option<String>) {
         self.send(Event::Menu(Choice::OpenSettings));
     }
 
@@ -100,15 +100,15 @@ impl<const MENU: bool> ksni::Tray for Item<MENU> {
 
     /// The panel has not started its tray yet, or restarts. The icon shows
     /// once there is one.
-    fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
+    fn tray_unavailable(&self, _: ksni::Error) -> bool {
         true
     }
 
-    fn secondary_activate(&mut self, _x: i32, _y: i32) {
+    fn secondary_activate(&mut self, _x: i32, _y: i32, _token: Option<String>) {
         self.send(Event::TrayMiddle);
     }
 
-    fn scroll(&mut self, delta: i32, orientation: ksni::Orientation) {
+    fn scroll(&mut self, delta: i32, orientation: ksni::Orientation, _token: Option<String>) {
         if orientation == ksni::Orientation::Vertical {
             self.send(Event::TrayWheel(self.scroll_unit.units(delta)));
         }
@@ -159,7 +159,7 @@ impl<const MENU: bool> ksni::Tray for Item<MENU> {
 fn item<const MENU: bool>(label: &str, choice: Choice) -> MenuItem<Item<MENU>> {
     StandardItem {
         label: escape(label),
-        activate: Box::new(move |item: &mut Item<MENU>| item.send(Event::Menu(choice.clone()))),
+        activate: Box::new(move |item: &mut Item<MENU>, _| item.send(Event::Menu(choice.clone()))),
         ..Default::default()
     }
     .into()
@@ -173,7 +173,7 @@ fn check<const MENU: bool>(label: &str, checked: bool, choice: Choice) -> MenuIt
     CheckmarkItem {
         label: escape(label),
         checked,
-        activate: Box::new(move |item: &mut Item<MENU>| item.send(Event::Menu(choice.clone()))),
+        activate: Box::new(move |item: &mut Item<MENU>, _| item.send(Event::Menu(choice.clone()))),
         ..Default::default()
     }
     .into()
@@ -181,7 +181,7 @@ fn check<const MENU: bool>(label: &str, checked: bool, choice: Choice) -> MenuIt
 
 /// A menu in the menu, gray when empty.
 fn menu<const MENU: bool>(label: &str, submenu: Vec<MenuItem<Item<MENU>>>) -> MenuItem<Item<MENU>> {
-    SubMenu { label: escape(label), enabled: !submenu.is_empty(), submenu, ..Default::default() }.into()
+    Submenu { label: escape(label), enabled: !submenu.is_empty(), submenu, ..Default::default() }.into()
 }
 
 /// A single underscore marks an access key.
@@ -221,6 +221,13 @@ fn add_edge(data: &mut [u8], size: usize) {
     }
 }
 
+/// Shows the icon, or, while there is no tray yet, as soon as there is one.
+/// The panel's token for bringing a window to the front is not used, so a
+/// click or a turn of the wheel does not wait for it.
+fn start<const MENU: bool>(item: Item<MENU>) -> Result<Handle<Item<MENU>>, ksni::Error> {
+    item.assume_sni_available(true).xdg_token_timeout(Duration::ZERO).spawn()
+}
+
 /// The icon at the panel.
 enum Shown {
     /// The left button opens the menu.
@@ -230,18 +237,17 @@ enum Shown {
 }
 
 impl Shown {
-    /// Shows the icon, or, while there is no tray yet, as soon as there is
-    /// one. Fails without a session bus, and when the panel ends before it
-    /// answered.
+    /// Shows the icon as [`start`] does. Fails without a session bus, and
+    /// when the panel ends before it answered.
     fn new(view: View, events: Sender<Event>) -> Result<Self, String> {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         let scroll_unit = ScrollUnit::of(&desktop);
         if left_opens_menu(&desktop) {
             let item = Item::<true> { view, scroll_unit, events };
-            item.assume_sni_available(true).spawn().map(Self::Menu)
+            start(item).map(Self::Menu)
         } else {
             let item = Item::<false> { view, scroll_unit, events };
-            item.assume_sni_available(true).spawn().map(Self::Settings)
+            start(item).map(Self::Settings)
         }
         .map_err(|e| e.to_string())
     }

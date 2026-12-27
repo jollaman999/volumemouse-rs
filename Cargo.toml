@@ -25,7 +25,7 @@ eframe = { version = "0.38", default-features = false, features = ["default_font
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
-ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
 libpulse-binding = "2"
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"] }
 x11rb = { version = "0.14", features = ["randr", "shape", "xkb"] }
