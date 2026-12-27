@@ -250,6 +250,13 @@ fn tell(message: u32, wp: usize) -> usize {
 struct Windows;
 
 impl Host for Windows {
+    fn state(&self) -> Option<fn() -> String> {
+        Some(|| {
+            let missing = tell(super::WM_MISSING, 0);
+            format!("{:?}", (load(), starts_at_sign_in(), missing, light_taskbar()))
+        })
+    }
+
     fn system_language(&self) -> Lang {
         system_language()
     }

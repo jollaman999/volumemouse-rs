@@ -11,6 +11,8 @@ mod update;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::Duration;
 
 use eframe::egui::{self, vec2};
 
@@ -33,6 +35,12 @@ pub struct FontFile {
 
 /// What the window needs from the OS.
 pub trait Host {
+    /// Tells, from any thread, all that others may change of what the
+    /// window shows. None where only the window's own thread can: it then
+    /// draws every [`READ_EVERY`] to look by itself.
+    fn state(&self) -> Option<fn() -> String> {
+        None
+    }
     /// The language to talk in unless the settings name one.
     fn system_language(&self) -> Lang;
     /// Fonts for the language, best first. Not all have to exist.
@@ -131,6 +139,12 @@ const TASKBAR: f32 = 48.0;
 /// How often the settings are read again, in seconds: the tray menu may
 /// change them too.
 const READ_EVERY: f64 = 0.5;
+/// The same where a thread looks, see [`Host::state`]: for what no event
+/// tells of, such as a taskbar that grew.
+const READ_IDLE: f64 = 5.0;
+/// How often the keys are looked at while a field waits for them, besides at
+/// every key the window is told of: it is not told of all.
+const KEYS_EVERY: Duration = Duration::from_millis(50);
 /// How long the window's place may take to follow a new scale, in seconds.
 const SETTLED_AFTER: f64 = 1.0;
 /// How long the window has to stay where it is before it is moved, in
@@ -207,6 +221,7 @@ pub fn run(host: &dyn Host) -> Result<bool, String> {
                 #[cfg(target_os = "linux")]
                 crate::linux::follow_theme(&cc.egui_ctx);
                 let mut window = Window::new(host, drawn, height, updates);
+                window.news = host.state().map(|state| watch(state, &cc.egui_ctx));
                 if is_updated() {
                     window.form.tab = form::Tab::Updates;
                 }
@@ -221,6 +236,27 @@ pub fn run(host: &dyn Host) -> Result<bool, String> {
     let mut updates = updates.borrow_mut();
     updates.finish(host);
     result.map(|()| updates.reopens)
+}
+
+/// Has the window drawn when `state` tells something else, for as long as the
+/// flag it then sets is kept.
+fn watch(state: fn() -> String, ctx: &egui::Context) -> Arc<AtomicBool> {
+    let news = Arc::new(AtomicBool::new(false));
+    let (flag, ctx, program) = (Arc::downgrade(&news), ctx.clone(), crate::update::Mark::now());
+    std::thread::spawn(move || {
+        let mut last = None;
+        while let Some(news) = flag.upgrade() {
+            let now = Some((state(), program.is_old()));
+            if last != now {
+                last = now;
+                news.store(true, Relaxed);
+                ctx.request_repaint();
+            }
+            drop(news);
+            std::thread::sleep(Duration::from_secs_f64(READ_EVERY));
+        }
+    });
+    news
 }
 
 /// What a language is drawn with.
@@ -393,6 +429,8 @@ struct Window<'a> {
     /// The settings and the sign-in start as last stored or read.
     stored: (Settings, bool),
     read_at: f64,
+    /// Set when others changed something, where a thread looks for that.
+    news: Option<Arc<AtomicBool>>,
     keys: Keys,
     /// The modifiers told with a turn of the wheel not looked at yet.
     turned: Option<egui::Modifiers>,
@@ -436,6 +474,7 @@ impl<'a> Window<'a> {
             drawn,
             stored,
             read_at: 0.0,
+            news: None,
             keys: Keys::default(),
             turned: None,
             lent_at: None,
@@ -570,7 +609,7 @@ impl<'a> Window<'a> {
                 self.store();
             }
             false
-        } else if now - self.read_at >= READ_EVERY {
+        } else if self.take_news() || now - self.read_at >= self.read_every() {
             let before = self.known();
             self.stored = (self.host.load(), self.host.starts_at_sign_in());
             (self.form.settings, self.form.start) = self.stored;
@@ -586,6 +625,14 @@ impl<'a> Window<'a> {
         }
     }
 
+    fn take_news(&self) -> bool {
+        self.news.as_ref().is_some_and(|news| news.swap(false, Relaxed))
+    }
+
+    fn read_every(&self) -> f64 {
+        if self.news.is_some() { READ_IDLE } else { READ_EVERY }
+    }
+
     /// What [`Window::sync`] reads again, to tell whether any of it changed.
     fn known(&self) -> impl PartialEq + use<'a> {
         let form = &self.form;
@@ -599,7 +646,7 @@ impl<'a> Window<'a> {
         if (self.form.settings, self.form.start) != self.stored || self.form.restored {
             return READ_EVERY;
         }
-        (READ_EVERY - (now - self.read_at)).clamp(0.01, READ_EVERY)
+        (self.read_every() - (now - self.read_at)).clamp(0.01, READ_IDLE)
     }
 
     fn store(&mut self) {
@@ -810,8 +857,10 @@ impl eframe::App for Window<'_> {
             ctx.request_repaint();
         }
         self.follow_theme(&ctx);
-        if changed || self.form.waits() || self.form.asked.is_some() {
+        if changed || self.form.asked.is_some() {
             ctx.request_repaint();
+        } else if self.form.waits() {
+            ctx.request_repaint_after(KEYS_EVERY);
         } else {
             ctx.request_repaint_after_secs(self.next_look(now) as f32);
         }
@@ -967,6 +1016,40 @@ mod tests {
         assert_eq!(w.next_look(5.1), 0.01);
         w.sync(5.11, false);
         assert_eq!(w.next_look(5.11), READ_EVERY);
+    }
+
+    #[test]
+    fn with_a_thread_that_looks_the_window_rests() {
+        let host = Fake::default();
+        let mut w = window(&host);
+        let news = Arc::new(AtomicBool::new(false));
+        w.news = Some(news.clone());
+        elsewhere(&host, |s| s.step = 5);
+        assert!(!w.sync(READ_EVERY * 2.0, false));
+        assert_eq!(w.next_look(0.0), READ_IDLE);
+        news.store(true, Relaxed);
+        assert!(w.sync(READ_EVERY * 2.0, false));
+        assert_eq!((w.form.settings.step, news.load(Relaxed)), (5, false));
+        // What nobody told of is seen as well, later.
+        elsewhere(&host, |s| s.step = 10);
+        assert!(w.sync(READ_EVERY * 2.0 + READ_IDLE, false));
+        assert_eq!(w.form.settings.step, 10);
+    }
+
+    #[test]
+    fn a_change_is_told_of_once() {
+        static STEP: AtomicBool = AtomicBool::new(false);
+        let news = watch(|| STEP.load(Relaxed).to_string(), &egui::Context::default());
+        let wait = || (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            news.swap(false, Relaxed)
+        });
+        // The first look counts as one: the window has not asked yet.
+        assert!(wait());
+        std::thread::sleep(Duration::from_secs_f64(READ_EVERY * 2.0));
+        assert!(!news.load(Relaxed));
+        STEP.store(true, Relaxed);
+        assert!(wait());
     }
 
     #[test]

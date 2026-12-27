@@ -431,6 +431,10 @@ struct Linux {
 }
 
 impl Host for Linux {
+    fn state(&self) -> Option<fn() -> String> {
+        Some(|| format!("{:?}", (load(), starts_at_sign_in(), ask(Request::Hotkeys))))
+    }
+
     fn system_language(&self) -> Lang {
         super::system_language()
     }
