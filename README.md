@@ -57,6 +57,10 @@ It injects no DLL, runs no script and changes no other process.
 
 ### Windows
 
+Put `volumemouse-rs.exe` in a folder of its own, not among other downloads:
+Windows looks for some DLLs next to a program first, so one that something
+else left there would be loaded too.
+
 Run `volumemouse-rs.exe`. A speaker icon appears in the notification area.
 Click it for the menu, or click it with the middle button to mute:
 
