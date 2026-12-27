@@ -18,12 +18,15 @@ use windows::core::{GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, Interface, 
 use crate::config::Settings;
 use crate::wheel::{self, Mute, ZeroMutes};
 
-/// Posted when another program changed the volume: in lParam 1 for the
-/// mute and 2 for a device that is not in use, one of `Audio::aside`.
+/// Posted when another program changed the volume, or this one muted: in
+/// lParam 1 for the mute, 2 for a device that is not in use, one of
+/// `Audio::aside`, and 4 for a mute by this program.
 pub const WM_VOLUME: u32 = WM_APP + 2;
 
 /// Marks this program's own changes in the notifications.
 const OURS: GUID = GUID::from_u128(0x6f0c52a4_0f0e_4c0b_9d3b_7a1c5e2f8b64);
+/// The same for those that mute.
+const OUR_MUTE: GUID = GUID::from_u128(0x6f0c52a4_0f0e_4c0b_9d3b_7a1c5e2f8b65);
 
 pub struct Audio {
     devices: IMMDeviceEnumerator,
@@ -186,12 +189,16 @@ impl Audio {
         })
     }
 
-    /// Something else set the mute or the volume, and the mute is `muted`.
-    pub fn heard(&self, muted: bool) {
-        if let Some(o) = self.output.borrow_mut().as_mut()
-            && !muted
-        {
-            o.unmuted = true;
+    /// Something else set the mute or the volume, and the mute was `muted`
+    /// then. With `ours` it was this program that muted: what came before
+    /// was of the time before that mute.
+    pub fn heard(&self, muted: bool, ours: bool) {
+        if let Some(o) = self.output.borrow_mut().as_mut() {
+            if ours {
+                o.unmuted = false;
+            } else if !muted {
+                o.unmuted = true;
+            }
         }
     }
 
@@ -223,7 +230,7 @@ impl Output {
         unsafe {
             // Muting first and unmuting last keeps a muted change silent.
             if to.muted && !now.muted {
-                self.volume.SetMute(true, &OURS)?;
+                self.volume.SetMute(true, &OUR_MUTE)?;
             }
             if to.percent != now.percent {
                 self.volume.SetMasterVolumeLevelScalar(to.percent as f32 / 100.0, &OURS)?;
@@ -292,7 +299,8 @@ unsafe extern "system" fn on_notify(this: *mut c_void, data: *mut AUDIO_VOLUME_N
     let (context, muted) = unsafe { ((*data).guidEventContext, (*data).bMuted.as_bool()) };
     if context != OURS {
         let hwnd = HWND(NOTIFY.load(Ordering::Relaxed) as *mut c_void);
-        let lp = LPARAM(muted as isize | unsafe { (*this.cast::<Callback>()).1 });
+        let ours = if context == OUR_MUTE { 4 } else { 0 };
+        let lp = LPARAM(muted as isize | ours | unsafe { (*this.cast::<Callback>()).1 });
         let _ = unsafe { PostMessageW(Some(hwnd), WM_VOLUME, WPARAM(0), lp) };
     }
     S_OK

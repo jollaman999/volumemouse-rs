@@ -305,9 +305,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         audio::WM_VOLUME => {
-            let (muted, aside) = (lp.0 & 1 != 0, lp.0 & 2 != 0);
+            let (muted, aside, ours) = (lp.0 & 1 != 0, lp.0 & 2 != 0, lp.0 & 4 != 0);
             with_app(|app| {
-                app.audio.as_ref().map(|a| if aside { a.heard_aside() } else { a.heard(muted) })
+                app.audio.as_ref().map(|a| if aside { a.heard_aside() } else { a.heard(muted, ours) })
             });
             LRESULT(0)
         }
