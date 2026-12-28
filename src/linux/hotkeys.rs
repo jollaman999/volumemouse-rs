@@ -3,7 +3,7 @@
 //! window: those come before any on the windows in it, the panels' too. See
 //! also [`Pointer`].
 
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection as _;
@@ -170,15 +170,26 @@ const KEYS: u16 = 0x01 | 0x04 | 0x08 | 0x40;
 /// until a press is answered, and the main thread may be busy.
 #[derive(Default)]
 pub struct Pointer {
-    /// The modifiers the wheel is taken with, 0 for none.
-    wanted: AtomicU16,
+    /// The modifiers the wheel is taken with, 0 for none. Locked until the
+    /// X server was asked for what follows from it: the other thread could
+    /// otherwise take the pointer after it was let go for good.
+    wanted: Mutex<u16>,
 }
 
 impl Pointer {
+    fn wanted(&self) -> MutexGuard<'_, u16> {
+        self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Has the modifiers told of only as long as they matter.
     fn want(&self, conn: &RustConnection, keys: u16) {
-        if self.wanted.swap(keys, Ordering::Relaxed) == keys {
-            return;
+        {
+            let mut wanted = self.wanted();
+            if *wanted == keys {
+                return;
+            }
+            *wanted = keys;
+            let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
         }
         let (state, none) = (xkb::EventType::STATE_NOTIFY, xkb::EventType::default());
         let (clear, all) = if keys == 0 { (state, none) } else { (none, state) };
@@ -187,16 +198,15 @@ impl Pointer {
         if conn.xkb_use_extension(1, 0).is_ok_and(|c| c.reply().is_ok()) {
             let _ = conn.xkb_select_events(core, clear, all, map, map, &Default::default());
         }
-        let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
         let _ = conn.flush();
     }
 
     pub fn heard(&self, conn: &RustConnection, root: Window, event: &Event) {
-        let wanted = self.wanted.load(Ordering::Relaxed);
+        let wanted = self.wanted();
         let now = x11rb::CURRENT_TIME;
         match event {
-            Event::XkbStateNotify(e) if wanted != 0 => {
-                if u16::from(e.mods) & KEYS == wanted {
+            Event::XkbStateNotify(e) if *wanted != 0 => {
+                if u16::from(e.mods) & KEYS == *wanted {
                     let (mask, mode, none) = (EventMask::BUTTON_PRESS, GrabMode::SYNC, x11rb::NONE);
                     // Fails while a program has it, as during a drag.
                     let _ = conn.grab_pointer(false, root, mask, mode, GrabMode::ASYNC, none, none, now);
