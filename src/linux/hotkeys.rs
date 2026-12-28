@@ -79,8 +79,19 @@ impl Hotkeys {
         x.pointer.want(&x.conn, self.wheel.map_or(0, |keys| masks(keys)[0]));
     }
 
-    /// The keys moved to other keycodes: takes the hotkeys anew.
+    /// The keyboard mapping was read again: takes the hotkeys anew if a key
+    /// moved to another keycode. The X server tells of a mapping also as
+    /// another keyboard is used, right before its first key: letting go of
+    /// the hotkeys then would lose that press.
     pub fn moved(&mut self, x: &X11, settings: &Settings) {
+        let mut wanted = *settings;
+        let stayed = Slot::ALL.iter().zip(&self.grabs).all(|(slot, grabs)| {
+            let code = slot.hotkey(&mut wanted).and_then(|hotkey| x.keycodes(hotkey.vk).first().copied());
+            grabs.first().map(|&(code, _)| code) == code
+        });
+        if stayed {
+            return;
+        }
         self.held.sync([None; Slot::ALL.len()], &mut Grabs { x, all: &mut self.grabs });
         self.follow(x, settings);
     }
