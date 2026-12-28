@@ -891,6 +891,7 @@ impl eframe::App for Window<'_> {
         if cfg!(target_os = "macos") {
             self.hide.iter().for_each(|hide| hide());
             self.host.flush();
+            self.host.closed();
             self.updates.borrow_mut().finish(self.host);
         }
     }

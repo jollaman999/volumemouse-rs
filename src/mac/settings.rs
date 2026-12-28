@@ -507,6 +507,14 @@ impl Host for Mac {
         let () = unsafe { msg_send![class!(CATransaction), flush] };
     }
 
+    /// Without its icon in the Dock [`running`] finds this process no more.
+    fn closed(&self) {
+        if let Some(mtm) = MainThreadMarker::new() {
+            let app = NSApplication::sharedApplication(mtm);
+            app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        }
+    }
+
     fn lend_hotkeys(&self, on: bool) {
         let pressed = self.pressed();
         pressed.returns.set(!on);
