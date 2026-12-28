@@ -7,11 +7,12 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use eframe::egui::{self, Rect, pos2};
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSEvent,
@@ -383,9 +384,11 @@ impl Mac {
     }
 }
 
-thread_local! {
-    /// The last answer to [`ASKED`].
-    static TOLD: Cell<Missing> = Cell::default();
+/// The last answer to [`ASKED`].
+static TOLD: Mutex<Missing> = Mutex::new([false; Slot::ALL.len()]);
+
+fn told() -> Missing {
+    *TOLD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 define_class!(
@@ -399,7 +402,7 @@ define_class!(
         fn told(&self, answer: &NSNotification) {
             let text = answer.object().and_then(|text| text.downcast::<NSString>().ok());
             if let Some(missing) = text.and_then(|text| logic::flags(&text.to_string())) {
-                TOLD.set(missing);
+                *TOLD.lock().unwrap_or_else(PoisonError::into_inner) = missing;
             }
         }
     }
@@ -409,6 +412,17 @@ const VK_ESC: u16 = 0x1b;
 const CODE_ESC: u16 = 0x35;
 
 impl Host for Mac {
+    /// Asks for the hotkeys missing each time: the answer is told of at the
+    /// next.
+    fn state(&self) -> Option<fn() -> String> {
+        Some(|| {
+            autoreleasepool(|_| {
+                post(ASKED, None);
+                format!("{:?}", (load(), starts_at_sign_in(), told()))
+            })
+        })
+    }
+
     fn system_language(&self) -> Lang {
         system_language()
     }
@@ -467,12 +481,11 @@ impl Host for Mac {
         hotkeys::taken(hotkey)
     }
 
-    /// The last answer, as the one to this call comes later.
+    /// The last answer to what [`Host::state`] asks.
     fn hotkeys_missing(&self) -> Missing {
         self.close_by_key();
         self.hear_missing();
-        post(ASKED, None);
-        TOLD.get()
+        told()
     }
 
     fn restart_running(&self) {
