@@ -1,16 +1,18 @@
 //! What the settings window looks like: its colors in a light and a dark
-//! theme, and the parts it is drawn from, which egui does not have so.
+//! theme, and the parts it is drawn from, which egui does not have so. Those
+//! that are drops of water are in [`glass`].
 
 use std::ops::RangeInclusive;
 
 use eframe::egui::{
-    self, Align, Align2, Button, Color32, ComboBox, CornerRadius, CursorIcon, DragValue, FontId,
-    Id, Label, Layout, Margin, Mesh, Popup, PopupCloseBehavior, Pos2, Rect, Response, RichText,
-    Role, Sense, Shadow, Shape, Slider, SliderClamping, Stroke, StrokeKind, TextEdit, TextureHandle,
+    self, Align, Align2, Color32, ComboBox, CornerRadius, CursorIcon, DragValue, FontId, Id, Label,
+    Layout, Margin, Mesh, Popup, PopupCloseBehavior, Pos2, Rect, Response, RichText, Role, Sense,
+    Shadow, Shape, Slider, SliderClamping, Stroke, StrokeKind, TextEdit, TextureHandle,
     TextureOptions, Ui, UiBuilder, WidgetInfo, lerp, pos2, vec2,
 };
 use eframe::egui::ecolor::Hsva;
 
+use super::glass::{self, CONTROL_HEIGHT, SWITCH, focus_ring};
 use crate::config::{color_text, parse_color};
 use crate::icon;
 
@@ -19,10 +21,9 @@ const TEXT: f32 = 14.0;
 const NOTE: f32 = 12.0;
 
 /// The least height of a row and of what is in it.
-pub const ROW_HEIGHT: f32 = 36.0;
-const CONTROL_HEIGHT: f32 = 26.0;
+pub const ROW_HEIGHT: f32 = 44.0;
 /// Room above and below the text of a row that has a note.
-const NOTE_PAD: f32 = 8.0;
+const NOTE_PAD: f32 = 7.0;
 /// Room between a row's text and its field.
 const FIELD_GAP: f32 = 12.0;
 
@@ -33,7 +34,8 @@ const RAIL_WIDTH: f32 = 150.0;
 const VALUE_WIDTH: f32 = 58.0;
 const SPACE: f32 = 8.0;
 pub const SLIDER_WIDTH: f32 = RAIL_WIDTH + SPACE + VALUE_WIDTH;
-const SWITCH: egui::Vec2 = vec2(36.0, 20.0);
+/// The button next to a field, to empty it.
+pub const CLEAR: f32 = 26.0;
 /// Around a color to choose.
 const SWATCH: f32 = 22.0;
 const SWATCH_GAP: f32 = 7.0;
@@ -41,46 +43,33 @@ const SWATCH_GAP: f32 = 7.0;
 /// Shows every language at once.
 const LIST_HEIGHT: f32 = 300.0;
 
-const CARD_ROUNDING: u8 = 18;
-const CARD_MARGIN: Margin = Margin::symmetric(16, 6);
 pub const CARD_GAP: f32 = 12.0;
 /// As round as what is pressed is high.
-const PILL: u8 = 13;
-const LIST_ROUNDING: u8 = 13;
+const PILL: u8 = 15;
+const LIST_ROUNDING: u8 = 14;
 
 /// The colors of the window, named by what they are for.
 #[derive(Clone, Copy)]
 pub struct Look {
-    /// The background, from its top to its bottom.
-    page: (Color32, Color32),
-    card: (Color32, Color32),
-    card_edge: Color32,
-    card_cast: Color32,
+    /// The window before anything is drawn on it.
+    page: Color32,
     pub text: Color32,
     pub text_dim: Color32,
-    text_on_accent: Color32,
-    /// Between two rows, and around an open list.
-    line: Color32,
+    /// Around an open list.
     popup_edge: Color32,
-    /// The inside of a field.
+    /// The inside of a field, and its edge.
     sunken: Color32,
+    field_edge: Color32,
     accent: Color32,
-    /// Around what has the focus.
+    /// Around the field that has the focus.
     ring: Color32,
-    /// The tab that is open and the main button.
-    accent_fill: (Color32, Color32),
-    accent_hover: (Color32, Color32),
-    accent_cast: Color32,
-    /// Every other button and list.
+    /// Lists and what else is pressed.
     control: Color32,
     control_hover: Color32,
     control_active: Color32,
     control_edge: Color32,
-    /// A switch that is on, and the filled part of a slider.
-    on: Color32,
-    off: Color32,
-    /// The choice that is made among a few.
-    raised: Color32,
+    /// What is under the pointer in an open list.
+    row_hover: Color32,
     popup: Color32,
     popup_cast: Color32,
     pub good: Color32,
@@ -100,28 +89,19 @@ fn see_through(r: u8, g: u8, b: u8, part: f32) -> Color32 {
 pub fn look(dark: bool) -> Look {
     if dark {
         Look {
-            page: (rgb(25, 23, 34), rgb(16, 22, 32)),
-            card: (see_through(46, 50, 66, 0.78), see_through(34, 38, 51, 0.62)),
-            card_edge: see_through(255, 255, 255, 0.11),
-            card_cast: see_through(0, 0, 0, 0.45),
+            page: rgb(25, 23, 34),
             text: rgb(232, 234, 237),
             text_dim: rgb(155, 161, 172),
-            text_on_accent: rgb(17, 21, 26),
-            line: see_through(255, 255, 255, 0.07),
             popup_edge: rgb(52, 58, 67),
             sunken: see_through(14, 16, 23, 0.55),
+            field_edge: rgb(70, 77, 88),
             accent: rgb(182, 160, 251),
             ring: rgb(111, 82, 224),
-            accent_fill: (rgb(195, 173, 253), rgb(144, 119, 244)),
-            accent_hover: (rgb(207, 189, 254), rgb(161, 137, 247)),
-            accent_cast: see_through(144, 119, 244, 0.34),
             control: see_through(182, 160, 251, 0.12),
             control_hover: see_through(182, 160, 251, 0.2),
             control_active: see_through(182, 160, 251, 0.3),
             control_edge: see_through(182, 160, 251, 0.3),
-            on: rgb(141, 114, 242),
-            off: rgb(70, 77, 88),
-            raised: rgb(74, 68, 104),
+            row_hover: see_through(182, 160, 251, 0.14),
             popup: rgb(34, 38, 44),
             popup_cast: see_through(0, 0, 0, 0.5),
             good: rgb(94, 234, 212),
@@ -131,28 +111,19 @@ pub fn look(dark: bool) -> Look {
         }
     } else {
         Look {
-            page: (rgb(238, 240, 246), rgb(232, 232, 242)),
-            card: (see_through(255, 255, 255, 0.92), see_through(255, 255, 255, 0.66)),
-            card_edge: see_through(255, 255, 255, 0.9),
-            card_cast: see_through(86, 74, 130, 0.16),
+            page: rgb(238, 240, 246),
             text: rgb(28, 28, 28),
             text_dim: rgb(100, 105, 113),
-            text_on_accent: Color32::WHITE,
-            line: see_through(28, 28, 60, 0.08),
             popup_edge: rgb(220, 223, 228),
             sunken: rgb(243, 244, 248),
+            field_edge: rgb(198, 203, 210),
             accent: rgb(111, 82, 224),
             ring: rgb(205, 189, 251),
-            accent_fill: (rgb(128, 88, 230), rgb(97, 65, 214)),
-            accent_hover: (rgb(116, 74, 224), rgb(85, 54, 201)),
-            accent_cast: see_through(111, 82, 224, 0.32),
             control: see_through(111, 82, 224, 0.09),
             control_hover: see_through(111, 82, 224, 0.16),
             control_active: see_through(111, 82, 224, 0.24),
             control_edge: see_through(111, 82, 224, 0.26),
-            on: rgb(97, 65, 214),
-            off: rgb(198, 203, 210),
-            raised: Color32::WHITE,
+            row_hover: see_through(111, 82, 224, 0.11),
             popup: Color32::WHITE,
             popup_cast: see_through(28, 28, 28, 0.2),
             good: rgb(13, 111, 102),
@@ -189,7 +160,7 @@ pub fn style(ctx: &egui::Context) {
         v.text_edit_bg_color = Some(k.sunken);
         v.extreme_bg_color = k.sunken;
         v.faint_bg_color = k.control;
-        v.panel_fill = k.page.0;
+        v.panel_fill = k.page;
         v.window_fill = k.popup;
         v.window_stroke = Stroke::new(1.0, k.popup_edge);
         v.window_corner_radius = CornerRadius::same(LIST_ROUNDING);
@@ -198,7 +169,7 @@ pub fn style(ctx: &egui::Context) {
         v.popup_shadow = cast;
         v.window_shadow = cast;
         v.selection.bg_fill = k.control_active;
-        v.selection.stroke = Stroke::new(1.0, k.text);
+        v.selection.stroke = Stroke::new(1.0, k.accent);
         v.text_cursor.stroke = Stroke::new(2.0, k.accent);
         let w = &mut v.widgets;
         w.noninteractive.fg_stroke = Stroke::new(1.0, k.text);
@@ -219,89 +190,18 @@ pub fn style(ctx: &egui::Context) {
     });
 }
 
-/// `a` turned `part` (0 to 1) of the way to `b`.
-fn mix(a: Color32, b: Color32, part: f32) -> Color32 {
-    let part = part.clamp(0.0, 1.0);
-    let of = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * part).round() as u8;
-    Color32::from_rgba_premultiplied(
-        of(a.r(), b.r()),
-        of(a.g(), b.g()),
-        of(a.b(), b.b()),
-        of(a.a(), b.a()),
-    )
-}
-
-/// `rect` with round corners, in `top` at its top fading to `bottom`. egui
-/// fills a shape with one color only; a mesh has one at each corner.
-fn gradient(rect: Rect, radius: f32, (top, bottom): (Color32, Color32)) -> Shape {
-    if !rect.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
-        return Shape::Noop;
-    }
-    let color = |p: Pos2| mix(top, bottom, (p.y - rect.top()) / rect.height());
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(rect.center(), color(rect.center()));
-    for p in outline(rect, radius) {
-        mesh.colored_vertex(p, color(p));
-    }
-    let last = mesh.vertices.len() as u32 - 1;
-    for i in 1..=last {
-        mesh.add_triangle(0, i, if i == last { 1 } else { i + 1 });
-    }
-    Shape::mesh(mesh)
-}
-
-/// The edge of `rect` with round corners, clockwise from the top right one.
-fn outline(rect: Rect, radius: f32) -> Vec<Pos2> {
-    const STEPS: usize = 8;
-    let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
-    let inner = rect.shrink(r);
-    let corners = [inner.right_top(), inner.right_bottom(), inner.left_bottom(), inner.left_top()];
-    let point = |corner: usize, step: usize| {
-        let turn = corner as f32 - 1.0 + step as f32 / STEPS as f32;
-        corners[corner] + r * egui::Vec2::angled(turn * std::f32::consts::FRAC_PI_2)
-    };
-    (0..4).flat_map(|corner| (0..=STEPS).map(move |step| point(corner, step))).collect()
-}
-
-/// [`gradient`] with the soft edge a mesh does not get by itself.
-fn gradient_pill(rect: Rect, radius: f32, colors: (Color32, Color32)) -> Shape {
-    let edge = Stroke::new(1.0, mix(colors.0, colors.1, 0.5));
-    Shape::Vec(vec![
-        gradient(rect.shrink(0.5), radius - 0.5, colors),
-        Shape::rect_stroke(rect, radius, edge, StrokeKind::Inside),
-    ])
-}
-
-/// The window's background.
-pub fn paint_page(ui: &Ui) {
-    ui.painter().add(gradient(ui.max_rect(), 0.0, look_of(ui).page));
-}
-
 /// A card as wide as `ui` around what `add` draws.
 pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    let k = look_of(ui);
-    // Its size is known only once its contents are drawn.
-    let under = ui.painter().add(Shape::Noop);
-    let shown = egui::Frame::new().inner_margin(CARD_MARGIN).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    glass::card(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         add(ui);
     });
-    let rect = shown.response.rect;
-    let shadow = Shadow { offset: [0, 5], blur: 16, spread: 0, color: k.card_cast };
-    let edge = Stroke::new(1.0, k.card_edge);
-    let shapes = vec![
-        shadow.as_shape(rect, CARD_ROUNDING).into(),
-        gradient(rect, CARD_ROUNDING.into(), k.card),
-        Shape::rect_stroke(rect, CARD_ROUNDING, edge, StrokeKind::Inside),
-    ];
-    ui.painter().set(under, Shape::Vec(shapes));
 }
 
 /// The line between two rows of a card.
 pub fn line(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, look_of(ui).line);
+    ui.painter().rect_filled(rect, 0.0, glass::Look::of(ui).line);
 }
 
 /// A row of a card: its name on the left with a note under it, and `add` in
@@ -350,33 +250,19 @@ pub fn note(ui: &mut Ui, text: &str) {
     ui.add_space(NOTE_PAD);
 }
 
-fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32) {
-    if response.has_focus() {
-        let ring = Stroke::new(2.0, look_of(ui).ring);
-        ui.painter().rect_stroke(rect.expand(1.0), radius + 1.0, ring, StrokeKind::Outside);
-    }
-}
-
 /// A row with a switch, turned over by a click anywhere on the row.
 pub fn switch(ui: &mut Ui, name: &str, note: Option<&str>, on: &mut bool) {
-    let id = ui.next_auto_id().with("switch");
     let row = row_text(ui, name, note, SWITCH.x);
-    let response = ui.interact(row, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    if response.clicked() {
+    let track = Align2::RIGHT_CENTER.align_size_within_rect(SWITCH, row);
+    let mut field = ui.new_child(UiBuilder::new().id_salt(name).max_rect(track));
+    glass::switch(&mut field, on, name);
+    // Only for the pointer: the keyboard goes to the switch.
+    let rest = ui.interact(row.with_max_x(track.left()), field.scope_id().with("row"), Sense::CLICK);
+    if rest.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         *on = !*on;
+        // The switch is drawn already.
+        ui.ctx().request_repaint();
     }
-    let (enabled, value) = (ui.is_enabled(), *on);
-    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, value, name));
-    let k = look_of(ui);
-    let how_on = ui.ctx().animate_bool_responsive(id, *on);
-    let track = Rect::from_center_size(row.right_center() - vec2(SWITCH.x / 2.0, 0.0), SWITCH);
-    let radius = SWITCH.y / 2.0;
-    let knob = pos2(lerp(track.left() + radius..=track.right() - radius, how_on), track.center().y);
-    let painter = ui.painter();
-    painter.rect_filled(track, radius, mix(k.off, k.on, how_on));
-    painter.circle_filled(knob + vec2(0.0, 0.5), radius - 2.0, Color32::from_black_alpha(40));
-    painter.circle_filled(knob, radius - 2.5, Color32::WHITE);
-    focus_ring(ui, &response, track, radius);
 }
 
 /// A slider and a box to type its value into, [`SLIDER_WIDTH`] wide. The
@@ -410,17 +296,18 @@ pub fn slider(
     let rail = Rect::from_center_size(response.rect.center(), vec2(response.rect.width() - 6.0, 4.0));
     let x = lerp(response.rect.left() + end..=response.rect.right() - end, part);
     let knob = pos2(x, rail.center().y);
+    let g = glass::Look::of(ui);
     let held = response.hovered() || response.dragged() || response.has_focus();
     let how_held = ui.ctx().animate_bool_responsive(response.id.with("held"), held);
     let painter = ui.painter();
-    painter.rect_filled(rail, 2.0, k.off);
-    painter.rect_filled(rail.with_max_x(x), 2.0, k.on);
+    painter.rect_filled(rail, 2.0, g.off);
+    painter.rect_filled(rail.with_max_x(x), 2.0, g.on);
     if how_held > 0.0 {
         painter.circle_filled(knob, 7.5 + 4.0 * how_held, k.control_hover);
     }
     painter.circle_filled(knob + vec2(0.0, 0.5), 8.0, Color32::from_black_alpha(50));
     painter.circle_filled(knob, 7.5, Color32::WHITE);
-    painter.circle_filled(knob, 4.0, k.on);
+    painter.circle_filled(knob, 4.0, g.on);
 
     let size = vec2(VALUE_WIDTH, CONTROL_HEIGHT);
     sunken(ui);
@@ -430,22 +317,32 @@ pub fn slider(
         .clamp_existing_to_range(false)
         .update_while_editing(false)
         .speed(step.max(1.0) / 4.0);
-    ui.add_sized(size, typed(drag));
+    let typed = ui.add_sized(size, typed(drag));
+    field_ring(ui, &typed);
 }
 
-/// Has the buttons of `ui` look like fields to fill in.
+/// Around a field to type into that has the focus.
+fn field_ring(ui: &Ui, field: &Response) {
+    if field.has_focus() {
+        let ring = Stroke::new(2.0, look_of(ui).ring);
+        ui.painter().rect_stroke(field.rect, PILL, ring, StrokeKind::Outside);
+    }
+}
+
+/// Has the buttons of `ui` look like fields to fill in, and its fields have
+/// their edge.
 fn sunken(ui: &mut Ui) {
     let k = look_of(ui);
     let w = &mut ui.visuals_mut().widgets;
     for (state, edge) in [
-        (&mut w.inactive, k.line),
-        (&mut w.hovered, k.control_edge),
+        (&mut w.inactive, k.field_edge),
+        (&mut w.hovered, k.accent),
         (&mut w.active, k.accent),
     ] {
         state.weak_bg_fill = k.sunken;
         state.bg_fill = k.sunken;
         state.bg_stroke = Stroke::new(1.0, edge);
-        state.corner_radius = CornerRadius::same(8);
+        state.corner_radius = CornerRadius::same(PILL);
     }
 }
 
@@ -462,24 +359,22 @@ pub fn list<T: Copy + PartialEq>(
         .width(FIELD_WIDTH)
         .height(LIST_HEIGHT)
         .truncate()
-        .icon(|ui, rect, _, open| {
-            let k = look_of(ui);
-            chevron(ui, rect.center(), if open { k.accent } else { k.text_dim });
+        .icon(|ui, rect, visuals, open| {
+            let color = if open { look_of(ui).accent } else { visuals.fg_stroke.color };
+            chevron(ui, rect.center(), color);
         })
         .popup_style(
             (|s: &mut egui::Style| {
                 let k = look(s.visuals.dark_mode);
-                // Low, for all languages to fit below their list.
-                s.spacing.button_padding = vec2(10.0, 2.0);
-                s.spacing.interact_size.y = 24.0;
-                s.spacing.item_spacing.y = 1.0;
+                s.spacing.button_padding = vec2(10.0, 4.0);
+                s.spacing.item_spacing.y = 2.0;
                 let w = &mut s.visuals.widgets;
                 for v in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-                    v.corner_radius = CornerRadius::same(LIST_ROUNDING - 5);
+                    v.corner_radius = CornerRadius::same(8);
                     v.bg_stroke = Stroke::NONE;
                 }
                 w.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                w.hovered.weak_bg_fill = k.control;
+                w.hovered.weak_bg_fill = k.row_hover;
                 w.active.weak_bg_fill = k.control_active;
             })
             .into(),
@@ -495,116 +390,50 @@ pub fn list<T: Copy + PartialEq>(
 }
 
 fn chevron(ui: &Ui, center: Pos2, color: Color32) {
-    let points = [vec2(-4.0, -1.8), vec2(0.0, 2.2), vec2(4.0, -1.8)].map(|to| center + to);
+    let points = [vec2(-4.0, -1.25), vec2(0.0, 2.5), vec2(4.0, -1.25)].map(|to| center + to);
     ui.painter().add(Shape::line(points.into(), Stroke::new(1.6, color)));
 }
 
-/// How [`choice`] is drawn.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Kind {
-    /// The tabs of the window, over all of its width.
-    Tabs,
-    /// One of a few values, as wide as they need.
-    Values,
-}
-
-/// Room around the names in [`choice`].
-const CHOICE_PAD: f32 = 12.0;
-const CHOICE_RIM: f32 = 3.0;
-/// The least of it where the names are long.
-#[cfg(test)]
-pub const TAB_PAD: f32 = 7.0;
-
-/// The width [`choice`] takes for `names`.
-pub fn choice_width(ui: &Ui, names: &[&str]) -> f32 {
-    names.iter().map(|name| text_width(ui, name) + 2.0 * CHOICE_PAD).sum::<f32>() + 2.0 * CHOICE_RIM
-}
-
-fn text_width(ui: &Ui, text: &str) -> f32 {
-    ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(TEXT), Color32::WHITE).size().x
-}
-
-/// A pill of names side by side, one of them chosen.
-pub fn choice<T: Copy + PartialEq>(
+/// The tabs of the window, as wide as `ui`. `dot` is the one with something
+/// to look at, and what that is.
+pub fn tabs<T: Copy + PartialEq>(
     ui: &mut Ui,
-    kind: Kind,
     value: &mut T,
     all: &[T],
     names: &[&str],
+    dot: Option<(T, &str)>,
 ) {
-    let k = look_of(ui);
-    let tabs = kind == Kind::Tabs;
-    let (width, height) =
-        if tabs { (ui.available_width(), 36.0) } else { (choice_width(ui, names), 28.0) };
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let id = ui.scope_id().with(("choice", tabs));
-    ui.painter().rect(
-        rect,
-        height / 2.0,
-        if tabs { k.card.0 } else { k.sunken },
-        Stroke::new(1.0, if tabs { k.card_edge } else { k.line }),
-        StrokeKind::Inside,
-    );
-    let widths: Vec<f32> = names.iter().map(|name| text_width(ui, name)).collect();
-    let inner = rect.shrink(CHOICE_RIM);
-    let pad = (inner.width() - widths.iter().sum::<f32>()) / names.len() as f32;
-    let mut left = inner.left();
-    let mut parts = Vec::new();
-    for (i, (&v, text)) in all.iter().zip(&widths).enumerate() {
-        let part = Rect::from_min_size(pos2(left, inner.top()), vec2(text + pad, inner.height()));
-        left = part.right();
-        let response = ui.interact(part, id.with(i), Sense::click());
-        if response.clicked() {
-            *value = v;
-        }
-        parts.push((part, response));
-    }
-    let Some(chosen) = all.iter().position(|v| v == value) else {
-        return;
-    };
-    let to = parts[chosen].0;
-    let slide = |salt: &str, to: f32| ui.ctx().animate_value_with_time(id.with(salt), to, 0.12);
-    let pill = Rect::from_x_y_ranges(slide("left", to.left())..=slide("right", to.right()), to.y_range());
-    let radius = pill.height() / 2.0;
-    if tabs {
-        let shadow = Shadow { offset: [0, 3], blur: 10, spread: 0, color: k.accent_cast };
-        ui.painter().add(shadow.as_shape(pill, radius));
-        ui.painter().add(gradient_pill(pill, radius, k.accent_fill));
-    } else {
-        let shadow = Shadow { offset: [0, 1], blur: 4, spread: 0, color: k.card_cast };
-        ui.painter().add(shadow.as_shape(pill, radius));
-        ui.painter().rect(pill, radius, k.raised, Stroke::new(1.0, k.control_edge), StrokeKind::Inside);
-    }
-    let enabled = ui.is_enabled();
-    for (i, ((part, response), &name)) in parts.into_iter().zip(names).enumerate() {
-        let on = i == chosen;
-        let response = response.on_hover_cursor(CursorIcon::PointingHand);
-        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, on, name));
-        let color = match (on, tabs) {
-            (true, true) => k.text_on_accent,
-            (true, false) => k.text,
-            _ if response.hovered() => k.accent,
-            _ => k.text_dim,
-        };
-        let font = FontId::proportional(TEXT);
-        ui.painter().text(part.center(), Align2::CENTER_CENTER, name, font, color);
-        focus_ring(ui, &response, part, radius);
-    }
+    let tabs: Vec<_> = all
+        .iter()
+        .zip(names)
+        .map(|(tab, &label)| glass::Tab {
+            label,
+            dot: dot.filter(|(on, _)| on == tab).map(|(_, why)| why),
+        })
+        .collect();
+    let id = ui.scope_id().with("tabs");
+    chosen(value, all, |at| glass::tabs(ui, id, &tabs, at));
 }
 
-/// The one button that matters most.
-pub fn main_button(ui: &mut Ui, label: &str) -> Response {
-    let k = look_of(ui);
-    let under = ui.painter().add(Shape::Noop);
-    let text = RichText::new(label).color(k.text_on_accent);
-    let response = ui.add(Button::new(text).fill(Color32::TRANSPARENT).stroke(Stroke::NONE));
-    let (rect, radius) = (response.rect, response.rect.height() / 2.0);
-    let fill = if response.hovered() { k.accent_hover } else { k.accent_fill };
-    let shadow = Shadow { offset: [0, 3], blur: 10, spread: 0, color: k.accent_cast };
-    let shapes = vec![shadow.as_shape(rect, radius).into(), gradient_pill(rect, radius, fill)];
-    ui.painter().set(under, Shape::Vec(shapes));
-    focus_ring(ui, &response, rect, radius);
-    response
+/// The width [`choice`] takes for `names`.
+pub fn choice_width(ui: &Ui, names: &[&str]) -> f32 {
+    glass::segmented_width(ui, names)
+}
+
+/// One of a few values, as wide as their names need.
+pub fn choice<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, all: &[T], names: &[&str]) {
+    let id = ui.scope_id().with("choice");
+    chosen(value, all, |at| glass::segmented(ui, id, names, at));
+}
+
+/// Has `show` choose the place of `value` in `all`.
+fn chosen<T: Copy + PartialEq>(value: &mut T, all: &[T], show: impl FnOnce(&mut usize) -> Response) {
+    let mut at = all.iter().position(|v| v == value).unwrap_or_default();
+    if show(&mut at).changed()
+        && let Some(&v) = all.get(at)
+    {
+        *value = v;
+    }
 }
 
 /// Something that does not work, as wide as `ui`.
@@ -621,24 +450,33 @@ pub fn warning(ui: &mut Ui, text: &str) {
         });
 }
 
-/// The field of a hotkey, `width` wide.
-pub fn key_field(ui: &mut Ui, text: RichText, waits: bool, width: f32) -> Response {
-    ui.scope(|ui| {
-        sunken(ui);
-        let k = look_of(ui);
-        let mut field = Button::new(text).truncate();
-        if waits {
-            field = field.fill(k.control_active).stroke(Stroke::new(1.0, k.accent));
-        }
-        ui.add_sized([width, CONTROL_HEIGHT], field)
-    })
-    .inner
+/// What the field of a hotkey tells.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Key {
+    Set,
+    /// It is waited for.
+    Waits,
+    /// There is none.
+    Unset,
+    /// Another program has it.
+    Missing,
+}
+
+/// The field of a hotkey, [`FIELD_WIDTH`] wide.
+pub fn key_field(ui: &mut Ui, text: &str, key: Key) -> Response {
+    let k = look_of(ui);
+    let color = match key {
+        Key::Set | Key::Waits => None,
+        Key::Unset => Some(glass::Look::of(ui).mute),
+        Key::Missing => Some(k.bad),
+    };
+    glass::wide_button(ui, text, key == Key::Waits, color, FIELD_WIDTH)
 }
 
 /// A round button with a cross, to empty the field next to it.
 pub fn clear_button(ui: &mut Ui, enabled: bool, name: &str) -> bool {
     ui.add_enabled_ui(enabled, |ui| {
-        let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(CONTROL_HEIGHT), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(CLEAR), Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
         let k = look_of(ui);
         let (fill, color) =
@@ -649,7 +487,7 @@ pub fn clear_button(ui: &mut Ui, enabled: bool, name: &str) -> bool {
             let to = vec2(4.0, 4.0 * turn);
             ui.painter().line_segment([c - to, c + to], Stroke::new(1.6, color));
         }
-        focus_ring(ui, &response, rect.shrink(2.0), rect.height() / 2.0);
+        focus_ring(ui, &response, rect.shrink(2.0));
         response.on_hover_text(name).clicked()
     })
     .inner
@@ -665,11 +503,18 @@ pub fn pick(ui: &mut Ui, chosen: bool, name: &str, width: f32) -> Response {
     let edge = if chosen { Stroke::new(2.0, k.accent) } else { Stroke::new(1.0, k.control_edge) };
     // egui draws a line into its own fully round rectangles.
     let shape = rect.shrink(edge.width / 2.0);
-    ui.painter().add(Shape::convex_polygon(outline(shape, shape.height()), fill, edge));
+    let around = glass::outline(shape, shape.height()).into_iter().map(|(p, _)| p).collect();
+    ui.painter().add(Shape::convex_polygon(around, fill, edge));
     let font = FontId::proportional(TEXT);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, name, font, k.text);
-    focus_ring(ui, &response, rect, rect.height() / 2.0);
+    focus_ring(ui, &response, rect);
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The width [`pick`] needs for `name`.
+pub fn pick_width(ui: &Ui, name: &str) -> f32 {
+    let font = FontId::proportional(TEXT);
+    ui.painter().layout_no_wrap(name.to_string(), font, Color32::WHITE).size().x + 30.0
 }
 
 pub fn color32(rgb: u32) -> Color32 {
@@ -728,7 +573,7 @@ fn swatch(ui: &mut Ui, chosen: bool, name: &str) -> (Rect, Response) {
     let k = look_of(ui);
     let inner = if response.hovered() || chosen { rect.shrink(3.0) } else { rect.shrink(2.0) };
     if chosen || response.has_focus() {
-        let color = if chosen { k.accent } else { k.ring };
+        let color = if chosen { k.accent } else { k.control_edge };
         ui.painter().circle_stroke(rect.center(), rect.width() / 2.0, Stroke::new(2.0, color));
     }
     let response = response.on_hover_text(name).on_hover_cursor(CursorIcon::PointingHand);
@@ -799,19 +644,22 @@ fn color_board(ui: &mut Ui, id: Id, rgb: u32) -> Option<u32> {
     let mut now = if hsv == before { rgb } else { from_bytes(hsv.to_srgb()) };
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(CONTROL_HEIGHT, CONTROL_HEIGHT), Sense::hover());
-        ui.painter().rect(rect, 8.0, color32(now), edge, StrokeKind::Inside);
+        ui.painter().rect(rect, PILL, color32(now), edge, StrokeKind::Inside);
         let id = id.with("number");
         // What is typed stays as typed while it is no color yet.
         let typed = ui.data(|d| d.get_temp::<String>(id)).filter(|_| ui.memory(|m| m.has_focus(id)));
-        // Around the field while it is typed in.
-        ui.visuals_mut().selection.stroke.color = look_of(ui).accent;
+        sunken(ui);
         let mut text = typed.unwrap_or_else(|| format!("#{}", color_text(now)));
         let edit = TextEdit::singleline(&mut text)
             .id(id)
             .char_limit(7)
             .desired_width(ui.available_width())
-            .margin(Margin::symmetric(8, 4));
-        if ui.add(edit).changed()
+            .min_size(vec2(0.0, CONTROL_HEIGHT))
+            .align(Align2::LEFT_CENTER)
+            .margin(Margin::symmetric(12, 4));
+        let field = ui.add(edit);
+        field_ring(ui, &field);
+        if field.changed()
             && let Some(rgb) = parse_color(&text)
         {
             now = rgb;

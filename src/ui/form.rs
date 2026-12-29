@@ -2,13 +2,14 @@
 //! belongs to.
 
 use eframe::egui::{
-    self, Align, Button, DragValue, FontId, Layout, RichText, ScrollArea, Sense, Ui,
+    self, Align, DragValue, FontId, Layout, RichText, ScrollArea, Sense, Ui,
     text::{LayoutJob, TextWrapping}, vec2,
 };
 
+use super::glass;
 use super::keys::{Refused, Slot};
 use super::look::{
-    self, CARD_GAP, FIELD_WIDTH, Kind, SLIDER_WIDTH, card, line, list, look_of, note, row,
+    self, CARD_GAP, CLEAR, FIELD_WIDTH, Key, SLIDER_WIDTH, card, line, list, look_of, note, row,
     swatches, swatches_width, switch,
 };
 use super::preview::{self, Sample};
@@ -25,7 +26,7 @@ use crate::update::VERSION;
 /// Room around everything in the window.
 pub const MARGIN: f32 = 16.0;
 /// The width of a hotkey's field and the button to clear it.
-const KEYS_WIDTH: f32 = FIELD_WIDTH + 8.0 + 26.0;
+pub const KEYS_WIDTH: f32 = FIELD_WIDTH + 8.0 + CLEAR;
 /// The speaker on the last tab.
 const ICON: f32 = 64.0;
 const ICON_RGB: u32 = 0x0078d4;
@@ -149,7 +150,7 @@ impl Form {
     /// one that is open, to scroll where it does not fit. The height that
     /// all of it needs.
     pub fn show(&mut self, ui: &mut Ui) -> f32 {
-        look::paint_page(ui);
+        glass::page(ui);
         let top = ui.cursor().top();
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(MARGIN - 2.0);
@@ -159,7 +160,9 @@ impl Form {
                 ui.set_width(ui.available_width() - MARGIN);
                 let names = Tab::ALL.map(|tab| tab.name(self.text));
                 let before = self.tab;
-                look::choice(ui, Kind::Tabs, &mut self.tab, &Tab::ALL, &names);
+                let found = matches!(self.update, State::Found(_)) && self.settings.update_check;
+                let dot = found.then_some((Tab::Updates, self.text.update_found));
+                look::tabs(ui, &mut self.tab, &Tab::ALL, &names, dot);
                 if self.tab != before {
                     self.stop_waiting();
                     self.refused = None;
@@ -221,7 +224,7 @@ impl Form {
             let names = Theme::ALL.map(|theme| theme_name(theme, t));
             let width = look::choice_width(ui, &names);
             row(ui, t.theme, None, width, |ui| {
-                look::choice(ui, Kind::Values, &mut s.theme, &Theme::ALL, &names);
+                look::choice(ui, &mut s.theme, &Theme::ALL, &names);
             });
             line(ui);
             switch(ui, t.start, Some(t.start_note), &mut self.start);
@@ -229,7 +232,8 @@ impl Form {
         ui.add_space(CARD_GAP + 2.0);
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             let changed = self.settings != Settings::default();
-            if ui.add_enabled(changed, Button::new(t.defaults)).clicked() {
+            let button = ui.add_enabled_ui(changed, |ui| glass::button(ui, t.defaults, false));
+            if button.inner.clicked() {
                 self.settings = Settings::default();
                 self.restored = true;
                 self.stop_waiting();
@@ -278,7 +282,7 @@ impl Form {
                     }
                 });
                 line(ui);
-                let pill = look::choice_width(ui, &[t.osd_back_theme]);
+                let pill = look::pick_width(ui, t.osd_back_theme);
                 let width = pill + 8.0 + swatches_width(BACK_COLORS.len());
                 row(ui, t.osd_back, None, width, |ui| {
                     if look::pick(ui, s.osd_back.is_none(), t.osd_back_theme, pill).clicked() {
@@ -337,12 +341,11 @@ impl Form {
                 self.said(ui);
                 ui.add_space(12.0);
                 let (label, ask) = self.update.button(t);
-                let pressed = if matches!(ask, Some(Ask::Install(_))) {
-                    look::main_button(ui, &label).clicked()
-                } else {
-                    ui.add_enabled(ask.is_some(), Button::new(label)).clicked()
-                };
-                if pressed {
+                let main = matches!(ask, Some(Ask::Install(_)));
+                let button = ui.add_enabled_ui(ask.is_some(), |ui| {
+                    ui.vertical_centered(|ui| glass::button(ui, &label, main)).inner
+                });
+                if button.inner.clicked() {
                     self.asked = ask;
                 }
                 if self.update.says(t).1 {
@@ -401,18 +404,17 @@ impl Form {
         let t = self.text;
         let hotkey = *slot.hotkey(&mut self.settings);
         let waits = self.waiting == Some(slot);
-        let k = look_of(ui);
-        let label = if waits {
-            RichText::new(t.press_key)
+        let (label, key) = if waits {
+            (t.press_key.to_string(), Key::Waits)
         } else if let Some(hotkey) = hotkey {
             let there = self.there.iter().zip(Slot::ALL).find(|(_, s)| *s == slot);
             let there = there.and_then(|(there, _)| there.clone());
-            let label = RichText::new(there.unwrap_or_else(|| hotkey.to_string()));
-            if missing { label.color(k.bad) } else { label }
+            let key = if missing { Key::Missing } else { Key::Set };
+            (there.unwrap_or_else(|| hotkey.to_string()), key)
         } else {
-            RichText::new(t.no_hotkey).color(k.text_dim)
+            (t.no_hotkey.to_string(), Key::Unset)
         };
-        let field = look::key_field(ui, label, waits, FIELD_WIDTH);
+        let field = look::key_field(ui, &label, key);
         if field.clicked() {
             self.waiting = (!waits).then_some(slot);
             self.refused = None;
@@ -428,16 +430,15 @@ impl Form {
 
     fn hot_wheel(&mut self, ui: &mut Ui) {
         let (t, keys, waits) = (self.text, self.settings.hot_wheel, self.wheel_waits);
-        let k = look_of(ui);
-        let label = if waits {
-            RichText::new(t.turn_wheel)
+        let (label, key) = if waits {
+            (t.turn_wheel.to_string(), Key::Waits)
         } else if let Some(keys) = keys {
-            let label = RichText::new(format!("{keys}+{}", t.wheel));
-            if self.wheel_missing { label.color(k.bad) } else { label }
+            let key = if self.wheel_missing { Key::Missing } else { Key::Set };
+            (format!("{keys}+{}", t.wheel), key)
         } else {
-            RichText::new(t.no_hotkey).color(k.text_dim)
+            (t.no_hotkey.to_string(), Key::Unset)
         };
-        let field = look::key_field(ui, label, waits, FIELD_WIDTH).on_disabled_hover_text(t.no_hot_wheel);
+        let field = look::key_field(ui, &label, key).on_disabled_hover_text(t.no_hot_wheel);
         if field.clicked() {
             self.wheel_waits = !waits;
             self.refused = None;

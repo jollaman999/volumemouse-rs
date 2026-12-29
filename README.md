@@ -100,7 +100,8 @@ Click it for the menu, or click it with the middle button to mute:
   anywhere on the screen. Click the field, hold one or more of Ctrl, Alt,
   Shift and Win, and turn the wheel
 - **Updates**: the version, a button to look for a new one, and whether and how
-  often volumemouse-rs looks by itself
+  often volumemouse-rs looks by itself. A red dot on the tab tells of a new
+  version found
 
 Changes apply at once. On Windows the settings are kept in
 `HKCU\Software\volumemouse-rs`. The language follows the system, or is

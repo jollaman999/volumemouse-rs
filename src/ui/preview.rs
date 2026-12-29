@@ -12,7 +12,7 @@ use crate::osd_colors::Colors;
 use crate::osd_layout::{self, Content, Hit, Layout};
 
 const HEIGHT: f32 = 196.0;
-const ROUNDING: f32 = 18.0;
+const ROUNDING: f32 = 16.0;
 
 /// What the volume window tells.
 pub struct Sample {

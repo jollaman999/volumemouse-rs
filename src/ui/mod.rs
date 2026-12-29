@@ -3,6 +3,7 @@
 //! OS is behind [`Host`].
 
 mod form;
+mod glass;
 pub mod keys;
 mod look;
 mod preview;
@@ -1515,13 +1516,13 @@ mod tests {
                 t.checking, t.check_failed, t.up_to_date, t.update_found, t.updating, t.updated,
                 t.update_failed,
             ];
-            let pill = |text: &str| width(text) + 24.0;
+            let pill = |text: &str| width(text) + 2.0 * glass::PAD;
             let themes = [t.theme_system, t.theme_light, t.theme_dark].map(pill).iter().sum::<f32>();
-            let tabs = Tab::ALL.map(|tab| width(tab.name(t)) + 2.0 * look::TAB_PAD).iter().sum::<f32>();
-            if tabs > WIDTH - 2.0 * form::MARGIN - 6.0 {
+            let tabs = Tab::ALL.map(|tab| width(tab.name(t)) + 2.0 * glass::LEAST_PAD).iter().sum::<f32>();
+            if tabs > WIDTH - 2.0 * form::MARGIN - 8.0 {
                 long.push(format!("{lang:?} tabs: {tabs}"));
             }
-            let back = pill(t.osd_back_theme) + 6.0 + 8.0 + look::swatches_width(4);
+            let back = width(t.osd_back_theme) + 30.0 + 8.0 + look::swatches_width(4);
             let update_to = t.update_to("0.10.10");
             let sliders = [t.step, t.max_volume, t.osd_size, t.osd_time, t.osd_opacity];
             let lists = [t.language, t.osd_style, t.osd_place, t.update_every];
@@ -1535,17 +1536,17 @@ mod tests {
             for (texts, room) in [
                 (&sliders[..], beside(look::SLIDER_WIDTH)),
                 (&lists[..], beside(look::FIELD_WIDTH)),
-                (&hotkeys[..], beside(look::FIELD_WIDTH + 34.0)),
-                (&[t.hot_wheel][..], beside(look::FIELD_WIDTH + 34.0)),
+                (&hotkeys[..], beside(form::KEYS_WIDTH)),
+                (&[t.hot_wheel][..], beside(form::KEYS_WIDTH)),
                 (&[t.key_alone, t.no_hot_wheel][..], row),
-                (&[t.keep_mute, t.start, t.update_check][..], beside(36.0)),
+                (&[t.keep_mute, t.start, t.update_check][..], beside(glass::SWITCH.x)),
                 (&[t.theme][..], beside(themes + 6.0)),
                 (&[t.osd_color][..], beside(look::swatches_width(7))),
                 (&[t.osd_back][..], beside(back)),
                 // With the arrow.
                 (&choices[..], look::FIELD_WIDTH - padding - 8.0 - 14.0),
-                (&[t.press_key, t.turn_wheel, t.no_hotkey][..], look::FIELD_WIDTH - padding),
-                (&[t.defaults, t.check_now, update_to.as_str()][..], row - padding),
+                (&[t.press_key, t.turn_wheel, t.no_hotkey][..], look::FIELD_WIDTH - 2.0 * glass::PAD),
+                (&[t.defaults, t.check_now, update_to.as_str()][..], row - 2.0 * glass::PAD),
                 (&states[..], row - 16.0),
                 (&[t.open_downloads][..], row),
             ] {
@@ -1606,6 +1607,33 @@ mod tests {
             form.works = false;
             let height = height_of(&mut form, &fonts);
             assert!(height <= room, "{lang:?} hotkeys: {height} > {room}");
+        }
+    }
+
+    #[test]
+    fn a_new_version_is_told_of_on_its_tab() {
+        let release = crate::update::release("99.0.0");
+        for (state, checks, told) in [
+            (State::Found(release.clone()), true, true),
+            (State::Found(release), false, false),
+            (State::UpToDate, true, false),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let t = text::of(Lang::En);
+            let settings = Settings { update_check: checks, ..Settings::default() };
+            let mut form = Form::new(t, settings, false);
+            form.update = state;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| _ = form.show(ui));
+            output.textures_delta.clear();
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            for tab in Tab::ALL {
+                let node = nodes.iter().find(|(_, n)| {
+                    n.role() == egui::accesskit::Role::Tab && n.label() == Some(tab.name(t))
+                });
+                let says = node.unwrap().1.description();
+                assert_eq!(says, (told && tab == Tab::Updates).then_some(t.update_found), "{tab:?}");
+            }
         }
     }
 
