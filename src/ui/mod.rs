@@ -11,8 +11,8 @@ mod update;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use eframe::egui::{self, vec2};
@@ -37,15 +37,11 @@ pub struct FontFile {
 /// What the window needs from the OS.
 pub trait Host {
     /// Tells, from any thread, all that others may change of what the
-    /// window shows. None where only the window's own thread can: it then
-    /// draws every [`READ_EVERY`] to look by itself.
+    /// window shows and of [`Host::room`]: it is then drawn only when
+    /// something changed. None where only the window's own thread can: it
+    /// then draws every [`READ_EVERY`] to look by itself.
     fn state(&self) -> Option<fn() -> String> {
         None
-    }
-    /// Whether [`Host::state`] also tells of all that [`Host::room`] goes
-    /// by. The window is then drawn only when something changed.
-    fn state_has_room(&self) -> bool {
-        false
     }
     /// The language to talk in unless the settings name one.
     fn system_language(&self) -> Lang;
@@ -149,9 +145,6 @@ const TASKBAR: f32 = 48.0;
 /// How often the settings are read again, in seconds: the tray menu may
 /// change them too.
 const READ_EVERY: f64 = 0.5;
-/// The same where a thread looks, see [`Host::state`], but not at what a
-/// taskbar leaves of the screen, see [`Host::state_has_room`].
-const READ_IDLE: f64 = 5.0;
 /// How often the keys are looked at while a field waits for them, besides at
 /// every key the window is told of: it is not told of all.
 const KEYS_EVERY: Duration = Duration::from_millis(50);
@@ -233,7 +226,11 @@ pub fn run(host: &dyn Host) -> Result<bool, String> {
                 #[cfg(target_os = "linux")]
                 crate::linux::follow_theme(&cc.egui_ctx);
                 let mut window = Window::new(host, drawn, height, updates);
-                window.news = host.state().map(|state| watch(state, &cc.egui_ctx));
+                // For Wayland, where winit has no event for a monitor whose
+                // size changes. Elsewhere the host tells, and macOS would
+                // have the thread wait for this one.
+                let monitor = cfg!(target_os = "linux").then(|| window.monitor.clone());
+                window.news = host.state().map(|state| watch(state, monitor, &cc.egui_ctx));
                 if is_updated() {
                     window.form.tab = form::Tab::Updates;
                 }
@@ -262,15 +259,23 @@ fn direct3d() -> eframe::egui_wgpu::WgpuConfiguration {
     options
 }
 
-/// Has the window drawn when `state` tells something else, for as long as the
-/// flag it then sets is kept.
-fn watch(state: fn() -> String, ctx: &egui::Context) -> Arc<AtomicBool> {
+/// Tells of the monitor the window is on, in pixels, once there is a window.
+type Monitor = Arc<OnceLock<Box<dyn Fn() -> Option<egui::Rect> + Send + Sync>>>;
+
+/// Has the window drawn when `state` or `monitor` tells something else, for
+/// as long as the flag it then sets is kept.
+fn watch(
+    state: fn() -> String,
+    monitor: Option<Monitor>,
+    ctx: &egui::Context,
+) -> Arc<AtomicBool> {
     let news = Arc::new(AtomicBool::new(false));
     let (flag, ctx, program) = (Arc::downgrade(&news), ctx.clone(), crate::update::Mark::now());
     std::thread::spawn(move || {
         let mut last = None;
         while let Some(news) = flag.upgrade() {
-            let now = Some((state(), program.is_old()));
+            let on = monitor.as_ref().and_then(|monitor| monitor.get()?());
+            let now = Some((state(), program.is_old(), on));
             if last != now {
                 last = now;
                 news.store(true, Relaxed);
@@ -478,6 +483,7 @@ struct Window<'a> {
     theme_new: Option<u64>,
     /// Takes the window off the screen.
     hide: Option<Box<dyn Fn()>>,
+    monitor: Monitor,
 }
 
 impl<'a> Window<'a> {
@@ -511,6 +517,7 @@ impl<'a> Window<'a> {
             theme: None,
             theme_new: None,
             hide: None,
+            monitor: Monitor::default(),
         }
     }
 
@@ -654,11 +661,7 @@ impl<'a> Window<'a> {
     }
 
     fn read_every(&self) -> f64 {
-        match self.news {
-            None => READ_EVERY,
-            Some(_) if self.host.state_has_room() => f64::INFINITY,
-            Some(_) => READ_IDLE,
-        }
+        if self.news.is_some() { f64::INFINITY } else { READ_EVERY }
     }
 
     /// What [`Window::sync`] reads again, to tell whether any of it changed.
@@ -780,11 +783,8 @@ struct Screen {
 }
 
 impl Screen {
-    fn of(host: &dyn Host, ctx: &egui::Context, frame: &eframe::Frame) -> Option<Self> {
-        let monitor = frame.winit_window()?.current_monitor()?;
-        let (at, size) = (monitor.position(), monitor.size());
-        let min = egui::pos2(at.x as f32, at.y as f32);
-        let monitor = egui::Rect::from_min_size(min, vec2(size.width as f32, size.height as f32));
+    fn of(host: &dyn Host, ctx: &egui::Context, monitor: &Monitor) -> Option<Self> {
+        let monitor = monitor.get()?()?;
         let scale = ctx.pixels_per_point();
         let above = || monitor.with_max_y(monitor.max.y - TASKBAR * scale);
         let outer = ctx.input(|i| i.viewport().outer_rect);
@@ -870,14 +870,24 @@ impl eframe::App for Window<'_> {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.hide.is_none() {
             let window = frame.winit_window().cloned();
+            if let Some(window) = window.as_ref().map(Arc::downgrade) {
+                let _ = self.monitor.set(Box::new(move || {
+                    let window = window.upgrade()?;
+                    let on = window.current_monitor()?;
+                    let (at, size) = (on.position(), on.size());
+                    let min = egui::pos2(at.x as f32, at.y as f32);
+                    let size = vec2(size.width as f32, size.height as f32);
+                    Some(egui::Rect::from_min_size(min, size))
+                }));
+            }
             self.hide = window.map(|w| Box::new(move || w.set_visible(false)) as Box<dyn Fn()>);
         }
         self.follow_updates(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if let Some(screen) = Screen::of(self.host, &ctx, frame) {
+        if let Some(screen) = Screen::of(self.host, &ctx, &self.monitor) {
             self.fit(&ctx, screen, ctx.input(|i| i.time));
         }
         self.listen(ctx.input(|i| i.focused));
@@ -962,7 +972,6 @@ mod tests {
         missing: Cell<[bool; 5]>,
         wheel_missing: Cell<bool>,
         held: Cell<bool>,
-        has_room: Cell<bool>,
         fonts: Vec<FontFile>,
         restarts: Cell<u32>,
         pages: RefCell<Vec<String>>,
@@ -1010,9 +1019,6 @@ mod tests {
         }
         fn button_down(&self) -> bool {
             self.held.get()
-        }
-        fn state_has_room(&self) -> bool {
-            self.has_room.get()
         }
         fn lend_hotkeys(&self, on: bool) {
             self.lent.borrow_mut().push(on);
@@ -1069,20 +1075,15 @@ mod tests {
         w.news = Some(news.clone());
         elsewhere(&host, |s| s.step = 5);
         assert!(!w.sync(READ_EVERY * 2.0, false));
-        assert_eq!(w.next_look(0.0), READ_IDLE);
+        assert_eq!(w.next_look(0.0), f64::INFINITY);
         news.store(true, Relaxed);
         assert!(w.sync(READ_EVERY * 2.0, false));
         assert_eq!((w.form.settings.step, news.load(Relaxed)), (5, false));
-        // What nobody told of is seen as well, later.
-        elsewhere(&host, |s| s.step = 10);
-        assert!(w.sync(READ_EVERY * 2.0 + READ_IDLE, false));
-        assert_eq!(w.form.settings.step, 10);
     }
 
     #[test]
-    fn a_window_told_of_everything_is_not_drawn_for_nothing() {
+    fn a_window_that_is_told_is_not_drawn_for_nothing() {
         let host = Fake::default();
-        host.has_room.set(true);
         let mut w = window(&host);
         let news = Arc::new(AtomicBool::new(false));
         w.news = Some(news.clone());
@@ -1102,7 +1103,9 @@ mod tests {
     #[test]
     fn a_change_is_told_of_once() {
         static STEP: AtomicBool = AtomicBool::new(false);
-        let news = watch(|| STEP.load(Relaxed).to_string(), &egui::Context::default());
+        let monitor = Monitor::default();
+        let state = || STEP.load(Relaxed).to_string();
+        let news = watch(state, Some(monitor.clone()), &egui::Context::default());
         let wait = || (0..100).any(|_| {
             std::thread::sleep(Duration::from_millis(50));
             news.swap(false, Relaxed)
@@ -1112,6 +1115,8 @@ mod tests {
         std::thread::sleep(Duration::from_secs_f64(READ_EVERY * 2.0));
         assert!(!news.load(Relaxed));
         STEP.store(true, Relaxed);
+        assert!(wait());
+        assert!(monitor.set(Box::new(|| Some(egui::Rect::EVERYTHING))).is_ok());
         assert!(wait());
     }
 

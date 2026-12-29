@@ -106,6 +106,13 @@ pub fn room(mtm: MainThreadMarker, at: (f64, f64)) -> Option<(Rect, f64)> {
     })
 }
 
+/// The same of every screen, in points.
+pub fn rooms(mtm: MainThreadMarker) -> Vec<(Rect, f64)> {
+    let height = main_height(mtm);
+    let room = |s: &NSScreen| (flipped(s.visibleFrame(), height), s.backingScaleFactor());
+    NSScreen::screens(mtm).iter().map(|s| room(&s)).collect()
+}
+
 /// The windows on the screen at the menu bar's level. Their level and
 /// place, unlike their name, can be read without a permission.
 fn menu_bars() -> Vec<Rect> {

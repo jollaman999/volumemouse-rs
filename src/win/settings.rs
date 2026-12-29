@@ -272,10 +272,6 @@ impl Host for Windows {
         })
     }
 
-    fn state_has_room(&self) -> bool {
-        true
-    }
-
     fn system_language(&self) -> Lang {
         system_language()
     }

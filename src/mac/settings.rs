@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use block2::RcBlock;
 use eframe::egui::{self, Pos2, Rect, pos2};
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
+use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSEvent,
     NSEventMask, NSEventModifierFlags, NSEventType, NSMenuItem, NSRunningApplication, NSWorkspace,
@@ -31,6 +31,7 @@ use super::{ID, bar, hotkeys, keys, logic, menu};
 use crate::config::{Settings, Value};
 use crate::hotkey::{Hotkey, Modifiers};
 use crate::lang::{self, Lang};
+use crate::osd_layout;
 use crate::text::{self, Text};
 use crate::ui::keys::Slot;
 use crate::ui::{self, FontFile, Host};
@@ -391,6 +392,21 @@ fn told() -> Missing {
     *TOLD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What the menu bar and the Dock left of each screen when last looked.
+static ROOMS: Mutex<Vec<(osd_layout::Rect, f64)>> = Mutex::new(Vec::new());
+
+fn known_rooms() -> Vec<(osd_layout::Rect, f64)> {
+    ROOMS.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// Has the main thread look, the only one that may, without waiting for it.
+fn look_at_rooms() {
+    let no: Option<&NSObject> = None;
+    let () = unsafe {
+        msg_send![Ear::class(), performSelectorOnMainThread: sel!(look:), withObject: no, waitUntilDone: false]
+    };
+}
+
 define_class!(
     // SAFETY: NSObject may be subclassed, and Ear does not implement Drop.
     #[unsafe(super(NSObject))]
@@ -405,6 +421,13 @@ define_class!(
                 *TOLD.lock().unwrap_or_else(PoisonError::into_inner) = missing;
             }
         }
+
+        #[unsafe(method(look:))]
+        fn look(_: Option<&NSObject>) {
+            if let Some(mtm) = MainThreadMarker::new() {
+                *ROOMS.lock().unwrap_or_else(PoisonError::into_inner) = bar::rooms(mtm);
+            }
+        }
     }
 );
 
@@ -412,13 +435,14 @@ const VK_ESC: u16 = 0x1b;
 const CODE_ESC: u16 = 0x35;
 
 impl Host for Mac {
-    /// Asks for the hotkeys missing each time: the answer is told of at the
-    /// next.
+    /// Asks for the hotkeys missing and the rooms each time: the answers are
+    /// told of at the next.
     fn state(&self) -> Option<fn() -> String> {
         Some(|| {
             autoreleasepool(|_| {
                 post(ASKED, None);
-                format!("{:?}", (load(), starts_at_sign_in(), told()))
+                look_at_rooms();
+                format!("{:?}", (load(), starts_at_sign_in(), told(), known_rooms()))
             })
         })
     }
