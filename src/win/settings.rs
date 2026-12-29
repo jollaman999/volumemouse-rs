@@ -16,9 +16,9 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromPoint,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
-    REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
-    RegDeleteKeyValueW, RegGetValueW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE,
+    REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
+    RegDeleteKeyValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -43,11 +43,22 @@ const UPDATE_TOLD: PCWSTR = w!("UpdateTold");
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("volumemouse-rs");
 
+/// Opens the key once for all values: the window asks twice a second, and
+/// opening it takes far longer than reading one.
 pub fn load() -> Settings {
-    Settings::read(
-        |name| read_dword(KEY, PCWSTR(HSTRING::from(name).as_ptr())),
-        |name| read_string(KEY, PCWSTR(HSTRING::from(name).as_ptr())),
-    )
+    let mut key = HKEY::default();
+    let opened = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, KEY, None, KEY_QUERY_VALUE, &mut key) };
+    if opened != ERROR_SUCCESS {
+        return Settings::read(|_| None, |_| None);
+    }
+    let settings = Settings::read(
+        |name| read_dword(key, PCWSTR::null(), PCWSTR(HSTRING::from(name).as_ptr())),
+        |name| read_string(key, PCWSTR::null(), PCWSTR(HSTRING::from(name).as_ptr())),
+    );
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    settings
 }
 
 pub fn save(settings: &Settings) {
@@ -70,7 +81,7 @@ impl Store for Stored {
     }
 
     fn looked(&self) -> Option<u64> {
-        read_string(KEY, UPDATE_LOOKED)?.parse().ok()
+        read_string(HKEY_CURRENT_USER, KEY, UPDATE_LOOKED)?.parse().ok()
     }
 
     fn set_looked(&self, unix_seconds: u64) {
@@ -78,7 +89,7 @@ impl Store for Stored {
     }
 
     fn told(&self) -> Option<String> {
-        read_string(KEY, UPDATE_TOLD)
+        read_string(HKEY_CURRENT_USER, KEY, UPDATE_TOLD)
     }
 
     fn set_told(&self, version: &str) {
@@ -96,7 +107,7 @@ pub fn starts_at_sign_in() -> bool {
     let Some(exe) = exe_command() else {
         return false;
     };
-    read_string(RUN_KEY, RUN_VALUE).is_some_and(|v| v.eq_ignore_ascii_case(&exe))
+    read_string(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE).is_some_and(|v| v.eq_ignore_ascii_case(&exe))
 }
 
 pub fn set_start_at_sign_in(on: bool) {
@@ -116,12 +127,12 @@ fn exe_command() -> Option<String> {
     update::locate().ok().map(|exe| format!("\"{}\"", exe.display()))
 }
 
-fn read_dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {
+fn read_dword(parent: HKEY, key: PCWSTR, name: PCWSTR) -> Option<u32> {
     let mut v = 0u32;
     let mut size = 4u32;
     let r = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            parent,
             key,
             name,
             RRF_RT_REG_DWORD,
@@ -134,12 +145,12 @@ fn read_dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {
 }
 
 /// None when missing, not text or longer than any value kept here.
-fn read_string(key: PCWSTR, name: PCWSTR) -> Option<String> {
+fn read_string(parent: HKEY, key: PCWSTR, name: PCWSTR) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut size = (buf.len() * 2) as u32;
     let r = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            parent,
             key,
             name,
             RRF_RT_REG_SZ,
@@ -406,6 +417,7 @@ fn rooms() -> Vec<RECT> {
 /// Windows) means a dark taskbar.
 pub fn light_taskbar() -> bool {
     read_dword(
+        HKEY_CURRENT_USER,
         w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
         w!("SystemUsesLightTheme"),
     )

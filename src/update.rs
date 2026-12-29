@@ -170,8 +170,7 @@ impl Mark {
     }
 
     fn of(file: Option<&Path>) -> Self {
-        let found = file.and_then(|file| fs::metadata(file).ok());
-        Self(found.and_then(|found| Some((found.modified().ok()?, found.len()))))
+        Self(file.and_then(changed_and_size))
     }
 
     /// Whether another file took its place. One that is gone may be about to
@@ -183,6 +182,36 @@ impl Mark {
     fn differs(&self, now: &Self) -> bool {
         self.0.is_some() && now.0.is_some() && self.0 != now.0
     }
+}
+
+#[cfg(not(windows))]
+fn changed_and_size(file: &Path) -> Option<(SystemTime, u64)> {
+    let found = fs::metadata(file).ok()?;
+    Some((found.modified().ok()?, found.len()))
+}
+
+/// Without opening the file, unless it is a link: the window asks twice a
+/// second, and virus scanners look at each file that is opened.
+#[cfg(windows)]
+fn changed_and_size(file: &Path) -> Option<(SystemTime, u64)> {
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesExW, GetFileExInfoStandard,
+        WIN32_FILE_ATTRIBUTE_DATA,
+    };
+    let path = windows::core::HSTRING::from(file);
+    let mut found = WIN32_FILE_ATTRIBUTE_DATA::default();
+    unsafe { GetFileAttributesExW(&path, GetFileExInfoStandard, (&raw mut found).cast()) }.ok()?;
+    if found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        let found = fs::metadata(file).ok()?;
+        return Some((found.modified().ok()?, found.len()));
+    }
+    let long = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+    let changed = found.ftLastWriteTime;
+    // In steps of 100 ns since 1601.
+    let changed = long(changed.dwHighDateTime, changed.dwLowDateTime);
+    let since = Duration::new(changed / 10_000_000, (changed % 10_000_000) as u32 * 100);
+    let start = SystemTime::UNIX_EPOCH - Duration::from_secs(11_644_473_600);
+    Some((start + since, long(found.nFileSizeHigh, found.nFileSizeLow)))
 }
 
 /// What an update replaces: the program, or on macOS its app.
