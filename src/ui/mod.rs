@@ -42,6 +42,11 @@ pub trait Host {
     fn state(&self) -> Option<fn() -> String> {
         None
     }
+    /// Whether [`Host::state`] also tells of all that [`Host::room`] goes
+    /// by. The window is then drawn only when something changed.
+    fn state_has_room(&self) -> bool {
+        false
+    }
     /// The language to talk in unless the settings name one.
     fn system_language(&self) -> Lang;
     /// Fonts for the language, best first. Not all have to exist.
@@ -143,8 +148,8 @@ const TASKBAR: f32 = 48.0;
 /// How often the settings are read again, in seconds: the tray menu may
 /// change them too.
 const READ_EVERY: f64 = 0.5;
-/// The same where a thread looks, see [`Host::state`]: for what no event
-/// tells of, such as a taskbar that grew.
+/// The same where a thread looks, see [`Host::state`], but not at what a
+/// taskbar leaves of the screen, see [`Host::state_has_room`].
 const READ_IDLE: f64 = 5.0;
 /// How often the keys are looked at while a field waits for them, besides at
 /// every key the window is told of: it is not told of all.
@@ -648,7 +653,11 @@ impl<'a> Window<'a> {
     }
 
     fn read_every(&self) -> f64 {
-        if self.news.is_some() { READ_IDLE } else { READ_EVERY }
+        match self.news {
+            None => READ_EVERY,
+            Some(_) if self.host.state_has_room() => f64::INFINITY,
+            Some(_) => READ_IDLE,
+        }
     }
 
     /// What [`Window::sync`] reads again, to tell whether any of it changed.
@@ -658,13 +667,18 @@ impl<'a> Window<'a> {
         (self.stored, hotkeys, form.system_osd_dark)
     }
 
-    /// How long until [`Window::sync`] has something to do, in seconds. A
-    /// change held back waits for the mouse button, which draws by itself.
+    /// How long until [`Window::sync`] has something to do, in seconds:
+    /// infinite if that is told of. A change held back waits for the mouse
+    /// button, which draws by itself.
     fn next_look(&self, now: f64) -> f64 {
         if (self.form.settings, self.form.start) != self.stored || self.form.restored {
             return READ_EVERY;
         }
-        (self.read_every() - (now - self.read_at)).clamp(0.01, READ_IDLE)
+        // Told of while a change was being stored, which came first.
+        if self.news.as_ref().is_some_and(|news| news.load(Relaxed)) {
+            return 0.01;
+        }
+        (self.read_every() - (now - self.read_at)).max(0.01)
     }
 
     fn store(&mut self) {
@@ -880,7 +894,10 @@ impl eframe::App for Window<'_> {
         } else if self.form.waits() {
             ctx.request_repaint_after(KEYS_EVERY);
         } else {
-            ctx.request_repaint_after_secs(self.next_look(now) as f32);
+            let next = self.next_look(now);
+            if next.is_finite() {
+                ctx.request_repaint_after_secs(next as f32);
+            }
         }
     }
 
@@ -942,6 +959,7 @@ mod tests {
         missing: Cell<[bool; 5]>,
         wheel_missing: Cell<bool>,
         held: Cell<bool>,
+        has_room: Cell<bool>,
         fonts: Vec<FontFile>,
         restarts: Cell<u32>,
         pages: RefCell<Vec<String>>,
@@ -989,6 +1007,9 @@ mod tests {
         }
         fn button_down(&self) -> bool {
             self.held.get()
+        }
+        fn state_has_room(&self) -> bool {
+            self.has_room.get()
         }
         fn lend_hotkeys(&self, on: bool) {
             self.lent.borrow_mut().push(on);
@@ -1053,6 +1074,26 @@ mod tests {
         elsewhere(&host, |s| s.step = 10);
         assert!(w.sync(READ_EVERY * 2.0 + READ_IDLE, false));
         assert_eq!(w.form.settings.step, 10);
+    }
+
+    #[test]
+    fn a_window_told_of_everything_is_not_drawn_for_nothing() {
+        let host = Fake::default();
+        host.has_room.set(true);
+        let mut w = window(&host);
+        let news = Arc::new(AtomicBool::new(false));
+        w.news = Some(news.clone());
+        assert!(!w.sync(1000.0, false));
+        assert_eq!(w.next_look(1000.0), f64::INFINITY);
+        // Told of something in the frame that stores a change of its own.
+        elsewhere(&host, |s| s.step = 5);
+        news.store(true, Relaxed);
+        w.form.settings.keep_mute = false;
+        w.sync(1000.1, false);
+        assert_eq!(w.next_look(1000.1), 0.01);
+        w.sync(1000.11, false);
+        assert_eq!((w.form.settings.step, w.form.settings.keep_mute), (5, false));
+        assert_eq!(w.next_look(1000.11), f64::INFINITY);
     }
 
     #[test]

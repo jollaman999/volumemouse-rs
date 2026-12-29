@@ -7,11 +7,13 @@ use std::path::PathBuf;
 
 use eframe::egui::{Rect, pos2};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, LPARAM, POINT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, LPARAM, POINT, RECT,
+    WPARAM,
 };
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
@@ -26,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetForegroundWindow, IsIconic, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG,
     SW_RESTORE, SendMessageTimeoutW, SendMessageW, SetForegroundWindow, ShowWindow, WM_NCACTIVATE,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
 use super::{hotkeys, tray, wheel};
 use crate::config::{Settings, Value};
@@ -255,8 +257,12 @@ impl Host for Windows {
     fn state(&self) -> Option<fn() -> String> {
         Some(|| {
             let missing = tell(super::WM_MISSING, 0);
-            format!("{:?}", (load(), starts_at_sign_in(), missing, light_taskbar()))
+            format!("{:?}", (load(), starts_at_sign_in(), missing, light_taskbar(), rooms()))
         })
+    }
+
+    fn state_has_room(&self) -> bool {
+        true
     }
 
     fn system_language(&self) -> Lang {
@@ -377,6 +383,23 @@ impl Host for Windows {
             let _ = unsafe { CloseHandle(mutex) };
         }
     }
+}
+
+/// What taskbars leave of each monitor.
+fn rooms() -> Vec<RECT> {
+    unsafe extern "system" fn add(monitor: HMONITOR, _: HDC, _: *mut RECT, rooms: LPARAM) -> BOOL {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe {
+            if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                (*(rooms.0 as *mut Vec<RECT>)).push(info.rcWork);
+            }
+        }
+        true.into()
+    }
+    let mut rooms: Vec<RECT> = Vec::new();
+    let to = LPARAM(&raw mut rooms as isize);
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(add), to) };
+    rooms
 }
 
 /// Whether the taskbar is light, from the theme setting. Missing (older
