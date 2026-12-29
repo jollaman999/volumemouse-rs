@@ -175,6 +175,11 @@ impl X11 {
         inside.max_by_key(|r| i64::from(r.width()) * i64::from(r.height())).unwrap_or(monitor)
     }
 
+    /// That of every monitor.
+    pub fn work_areas(&self) -> Vec<Rect> {
+        self.monitors().into_iter().map(|monitor| self.work_area(monitor)).collect()
+    }
+
     fn cardinals(&self, window: Window, property: Atom) -> Vec<u32> {
         self.values(window, property, AtomEnum::CARDINAL.into())
     }

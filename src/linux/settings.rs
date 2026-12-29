@@ -29,6 +29,11 @@ use crate::update;
 
 const NAME: &str = "volumemouse-rs";
 
+thread_local! {
+    /// For the thread that looks for changes. None in a Wayland session.
+    static SCREEN: Option<X11> = if is_wayland() { None } else { X11::connect().ok() };
+}
+
 /// How long the settings window waits for the running program.
 const ANSWER: Duration = Duration::from_secs(1);
 
@@ -449,7 +454,17 @@ struct Linux {
 
 impl Host for Linux {
     fn state(&self) -> Option<fn() -> String> {
-        Some(|| format!("{:?}", (load(), starts_at_sign_in(), ask(Request::Hotkeys))))
+        Some(|| {
+            let rooms = SCREEN.with(|x| x.as_ref().map(X11::work_areas));
+            format!("{:?}", (load(), starts_at_sign_in(), ask(Request::Hotkeys), rooms))
+        })
+    }
+
+    fn room(&self, _: egui::Rect, middle: egui::Pos2) -> Option<egui::Rect> {
+        let x = self.x.as_ref()?;
+        let r = x.work_area(x.monitor((middle.x as i32, middle.y as i32)));
+        let corner = |x: i32, y: i32| egui::pos2(x as f32, y as f32);
+        Some(egui::Rect::from_min_max(corner(r.left, r.top), corner(r.right, r.bottom)))
     }
 
     fn system_language(&self) -> Lang {

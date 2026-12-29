@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
-use eframe::egui::{self, Rect, pos2};
+use eframe::egui::{self, Pos2, Rect, pos2};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
@@ -496,7 +496,7 @@ impl Host for Mac {
         menu::open_page(url);
     }
 
-    fn room(&self, monitor: Rect) -> Option<Rect> {
+    fn room(&self, monitor: Rect, _: Pos2) -> Option<Rect> {
         let at = (monitor.min.x.into(), monitor.min.y.into());
         let (room, scale) = bar::room(MainThreadMarker::new()?, at)?;
         let pixels = |x: i32, y: i32| pos2(x as f32, y as f32) * scale as f32;

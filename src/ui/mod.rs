@@ -109,8 +109,9 @@ pub trait Host {
         Default::default()
     }
     /// What no taskbar takes of the monitor that is there, both in pixels.
-    /// None when the OS does not tell.
-    fn room(&self, _monitor: egui::Rect) -> Option<egui::Rect> {
+    /// On X11 winit may tell of a monitor as it was once: what counts there
+    /// is `_middle`, that of the window. None when the OS does not tell.
+    fn room(&self, _monitor: egui::Rect, _middle: egui::Pos2) -> Option<egui::Rect> {
         None
     }
     /// Whether a mouse button is down, also outside the window, such as to
@@ -786,7 +787,9 @@ impl Screen {
         let monitor = egui::Rect::from_min_size(min, vec2(size.width as f32, size.height as f32));
         let scale = ctx.pixels_per_point();
         let above = || monitor.with_max_y(monitor.max.y - TASKBAR * scale);
-        Some(Self { pixels: host.room(monitor).unwrap_or_else(above), scale })
+        let outer = ctx.input(|i| i.viewport().outer_rect);
+        let middle = outer.map_or(monitor.center(), |outer| outer.center() * scale);
+        Some(Self { pixels: host.room(monitor, middle).unwrap_or_else(above), scale })
     }
 
     /// Whether a window that fits one fits the other, wherever that is.

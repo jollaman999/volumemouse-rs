@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 
-use eframe::egui::{Rect, pos2};
+use eframe::egui::{Pos2, Rect, pos2};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, LPARAM, POINT, RECT,
     WPARAM,
@@ -314,7 +314,7 @@ impl Host for Windows {
         unsafe { GetAsyncKeyState(i32::from(vk)) != 0 }
     }
 
-    fn room(&self, monitor: Rect) -> Option<Rect> {
+    fn room(&self, monitor: Rect, _: Pos2) -> Option<Rect> {
         let center = monitor.center();
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         unsafe {
